@@ -36,7 +36,7 @@ function downloadableCover(title,migrated){
   const name=String(title||'公众号文章').normalize('NFKC').replace(/[<>:"/\\|?*\u0000-\u001f]/g,'_').trim().replace(/[. ]+$/,'').slice(0,100)||'公众号文章';
   return {url:migrated.coverUrl,filename:`${name}-封面.${extension}`};
 }
-async function importArticle({sourceUrl='',html='',localFiles:files=[]},onProgress=()=>{}){
+async function importArticle({sourceUrl='',html='',localFiles:files=[],onImageSizeRejected},onProgress=()=>{}){
   if(!html){let url;try{url=new URL(sourceUrl);}catch{throw new Error('请输入微信公众号文章链接。');}
     if(url.protocol!=='https:'||url.hostname!=='mp.weixin.qq.com'||!/^\/s(?:\/|$)/.test(url.pathname))throw new Error('请输入 https://mp.weixin.qq.com/s/ 开头的文章链接。');
     onProgress('正在读取文章…');html=await loadSource(url.href);
@@ -68,9 +68,9 @@ async function importArticle({sourceUrl='',html='',localFiles:files=[]},onProgre
   }
   const cacheKey='uploadCache:'+account.userId;
   let cache=(await chrome.storage.local.get(cacheKey))[cacheKey]||{};
-  const migrated=await migrateImages(cleaned.html,{coverUrl:article.coverUrl,client,cache,cacheKey:account.userId,localFiles,savedPaths,generatedImages:prepared.generatedImages,fetchImpl:bridgeFetch,onCache:async value=>{
+  const migrated=await migrateImages(cleaned.html,{coverUrl:article.coverUrl,client,cache,cacheKey:account.userId,localFiles,savedPaths,generatedImages:prepared.generatedImages,dividerSources:new Set(article.dividerSources),onImageSizeRejected,fetchImpl:bridgeFetch,onCache:async value=>{
     cache=value;const entries=Object.entries(cache);if(entries.length>1500)cache=Object.fromEntries(entries.slice(-1500));await chrome.storage.local.set({[cacheKey]:cache});
-  },onProgress:p=>onProgress(p.state==='error'?p.message:`正在转存图片 ${p.index+1}/${p.total}${p.state==='done'?' · 完成':''}`)});
+  },onProgress:p=>onProgress(p.state==='error'?p.message:p.state==='retrying'?`正在补充图片边距 ${p.index+1}/${p.total}…`:`正在转存图片 ${p.index+1}/${p.total}${p.state==='done'?' · 完成':''}`)});
   const native=toOpus(migrated.html,{images:migrated.images,sourceLinkValidation});
   if(native.blockingIssues.length)throw new Error(native.blockingIssues.join('\n'));
   onProgress('正在保存并核对草稿…');
@@ -81,7 +81,7 @@ async function importArticle({sourceUrl='',html='',localFiles:files=[]},onProgre
     outcome.push({severity:'error',message:result.verified===false?'草稿已保存，但核验未通过。':'草稿已保存，但尚未确认核验结果。'});
     outcome.push(...(result.verification?.issues||[]).map(message=>({severity:'warning',message})));
   }else await chrome.storage.local.remove(pendingKey);
-  const notices=classifyImportMessages(article.warnings,article.notices,prepared.warnings,prepared.notices,cleaned.warnings,cleaned.notices,native.warnings,native.notices,result.warnings,result.notices,outcome);
+  const notices=classifyImportMessages(article.warnings,article.notices,prepared.warnings,prepared.notices,cleaned.warnings,cleaned.notices,migrated.notices,native.warnings,native.notices,result.warnings,result.notices,outcome);
   return {...result,...noticeFields(notices),title:article.title,rasterized:prepared.rasterized,cover:downloadableCover(article.title,migrated)};
 }
 

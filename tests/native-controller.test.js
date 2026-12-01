@@ -18,7 +18,7 @@ function setup({collections=[{id:42,name:'正经玩',total:1},{id:84,name:'其�
   globalThis.document=dom.window.document;globalThis.DOMParser=dom.window.DOMParser;
   globalThis.createImageBitmap=async()=>({width:1,height:1,close(){}});
   const state={},messages=[],apiCalls=[],uploads=[],savedPayloads=[],drafts=new Map();
-  const switches={failReadback:false,failUpload:false,sourceLinkState:'accepted'};let nextId=4000;
+  const switches={failReadback:false,failUpload:false,sizeRejectedBytes:null,sourceLinkState:'accepted'};let nextId=4000;
   const storage={
     get:async key=>({[key]:state[key]===undefined?undefined:structuredClone(state[key])}),
     set:async values=>Object.assign(state,structuredClone(values)),
@@ -41,6 +41,7 @@ function setup({collections=[{id:42,name:'正经玩',total:1},{id:84,name:'其�
     if(url.endsWith('/x/dynamic/feed/draw/upload_bfs')){
       if(switches.failUpload)return new Response(JSON.stringify({code:-400,message:'模拟图片上传失败'}));
       const file=init.body.get('file_up');uploads.push(new Uint8Array(await file.arrayBuffer()));
+      if(switches.sizeRejectedBytes&&Buffer.from(switches.sizeRejectedBytes).equals(Buffer.from(uploads.at(-1))))return new Response(JSON.stringify({code:4125014,message:'请上传合适尺寸的图片'}));
       if(media.length){
         const uploadedMedia=media.find(item=>Buffer.from(item.bytes).equals(Buffer.from(uploads.at(-1))));
         assert.ok(uploadedMedia,'upload must contain one of the independent source PNGs');
@@ -94,6 +95,29 @@ test('native import uses real parsing/conversion, uploads PNG once for body and 
     assert.ok(progress.length>2&&progress.every(p=>typeof p==='string'));
     assert.equal(app.pending().length,0,'completed job is cleared');
   }finally{app.close();}
+});
+
+test('controller waits for the image decision before saving and honors explicit deletion',{timeout:5000},async()=>{
+  const rejectedUrl='https://mmbiz.qpic.cn/example/rejected.png';
+  const rejectedBytes=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAcAAAALCAIAAAA88gD/AAAAFElEQVR4nGOUjLrEgAGYMIWGjSgAO14BW6FerdsAAAAASUVORK5CYII=','base64'));
+  const media=[{sourceUrl:originalImage,bytes:validPng,response:{image_url:uploadedImage,image_width:1,image_height:1,image_size:.1}},
+    {sourceUrl:rejectedUrl,bytes:rejectedBytes,response:{image_url:'https://i0.hdslb.com/bfs/mock/rejected.png',image_width:7,image_height:11,image_size:.1}}];
+  const app=setup({sourceHtml:articleHtml({extraImage:rejectedUrl}),media});
+  let decide,reviewReady;
+  const decision=new Promise(resolve=>{decide=resolve;});
+  const reviewed=new Promise(resolve=>{reviewReady=resolve;});
+  try{
+    app.switches.sizeRejectedBytes=rejectedBytes;
+    const running=runImport({sourceUrl,onImageSizeRejected:async info=>{reviewReady(info);return decision;}});
+    const review=await Promise.race([reviewed,running.then(()=>assert.fail('Import saved without waiting for image review'))]);
+    assert.equal(app.savedPayloads.length,0);assert.equal(review.index,2);assert.equal(review.canSkip,true);
+    assert.deepEqual(new Uint8Array(await review.blob.arrayBuffer()),rejectedBytes);
+    decide('skip');
+    const result=await running;
+    assert.equal(result.verified,true);assert.equal(app.savedPayloads.length,1);
+    assert.ok(result.warnings.some(message=>message.includes('按你的选择删除')));
+    assert.deepEqual(app.savedPayloads[0].arg.opus.content.paragraphs.flatMap(p=>p.pic?.pics||[]).map(pic=>pic.url),[uploadedImage]);
+  }finally{decide('stop');app.close();}
 });
 
 test('native system emotes remain inline through preflight, migration, save and readback without image uploads',async()=>{

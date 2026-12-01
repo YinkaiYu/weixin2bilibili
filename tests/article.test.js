@@ -100,6 +100,25 @@ test('strips external link destination and raw URLs, blank spacer blocks and uns
   assert.equal(content.querySelectorAll('p')[1].style.color, 'blue');
 });
 
+test('only original independent separators between prose are candidates for pixel inspection',()=>{
+  const src='https://mmbiz.qpic.cn/example/wide.png';
+  const before='<p>这是需要保留的一段完整实验说明。我们继续讨论后续测量和结果。</p>';
+  const after='<p>接下来还有另一段正文。所有文字和图表都应该保持原有次序。</p>';
+  const image=`<section style="text-align:center;line-height:0;margin:10px 0"><section><img alt="图片" src="${src}"></section></section>`;
+  assert.deepEqual(cleanArticle(before+image+after).dividerSources,[src]);
+  for(const protectedImage of [
+    image.replace('alt="图片"','alt="频谱图"'),
+    image.replace('<img','<a href="https://example.test"><img').replace('</section></section>','</a></section></section>'),
+    image.replace('<section><img','<section aria-labelledby="label"><img'),
+    image.replace('<section style=','<section role="img" style='),
+    image.replace('</section></section>','</section></section><p style="font-size:14px;color:gray">测量数据</p>'),
+    image+`<figure><img src="${src}"><figcaption>实验数据</figcaption></figure>`,
+    image.replace('line-height:0','line-height:1.4'),
+  ]){
+    assert.deepEqual(cleanArticle(before+protectedImage+after).dividerSources,[],protectedImage);
+  }
+});
+
 test('does not silently discard unsupported SVG, MathML or embedded media', () => {
   const result = cleanArticle('<p>公式</p><svg viewBox="0 0 20 20"><script>bad()</script><path d="M0 0L10 10" stroke="red" onload="bad()"/></svg><math><msup><mi>x</mi><mn>2</mn></msup></math><iframe src="https://example.test"></iframe>');
   const content = doc(result.html);

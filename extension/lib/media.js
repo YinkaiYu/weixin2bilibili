@@ -2,7 +2,10 @@
 import {inspectGif,normalizeBiliImageUrl} from './bilibili.js';
 import {resolveLocalFile} from './local-files.js';
 import {wechatEmote} from './emotes.js';
+import {decorativeDividerAnchors} from './article.js';
+import {isDecorativeDivider} from './dividers.js';
 const IMAGE_HOSTS = ['qpic.cn','qlogo.cn','hdslb.com','biliimg.com'];
+const MAX_PADDING_PIXELS=12_000_000;
 export function allowedImageUrl(value) {
   if (/^data:image\/(png|jpeg|gif|webp);base64,/i.test(value)) return true;
   try { const u=new URL(value); return ['https:','http:'].includes(u.protocol) && !u.username && !u.password && !u.port && (u.hostname==='res.wx.qq.com'||IMAGE_HOSTS.some(h=>u.hostname===h||u.hostname.endsWith('.'+h))); } catch {return false;}
@@ -44,6 +47,34 @@ export async function inspectBlob(blob){
   return {...info,blob:normalized,bytes,size:bytes.length,hash};
 }
 
+// The server's exact size limit is undocumented. These are conservative,
+// bounded alternatives available only after the user chooses padding.
+export function imagePaddingSizes(source){
+  if(source.animated||!['image/png','image/jpeg','image/webp'].includes(source.mime))return [];
+  const {width,height}=source,sizes=[];
+  for(const [ratio,minimum] of [[4,256],[1,512]]){
+    const w=Math.max(width,minimum,Math.ceil(height/ratio));
+    const h=Math.max(height,minimum,Math.ceil(width/ratio));
+    if(w*h>MAX_PADDING_PIXELS||w===width&&h===height||sizes.some(size=>size.width===w&&size.height===h))continue;
+    sizes.push({width:w,height:h});
+  }
+  return sizes;
+}
+
+export async function padImage(source,{width,height},owner=globalThis.document){
+  if(!imagePaddingSizes(source).some(size=>size.width===width&&size.height===height))throw new Error('无法为这张图片安全补边。');
+  const bitmap=await createImageBitmap(source.blob);
+  try{
+    const canvas=owner.createElement('canvas');canvas.width=width;canvas.height=height;
+    const ctx=canvas.getContext('2d');
+    if(!ctx||bitmap.width!==source.width||bitmap.height!==source.height)throw new Error('图片解码尺寸异常。');
+    ctx.drawImage(bitmap,Math.floor((width-bitmap.width)/2),Math.floor((height-bitmap.height)/2));
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+    if(!blob)throw new Error('图片补边失败。');
+    return inspectBlob(blob);
+  }finally{bitmap.close();}
+}
+
 export async function downloadImage(url,{fetchImpl=fetch,localFiles=new Map(),savedPaths=new Map()}={}){
   const localPath=savedPaths.get(url)||url;
   const hasLocalMapping=savedPaths.has(url)||url.startsWith('localasset:///');
@@ -69,29 +100,78 @@ export async function verifyAnimation(uploadedUrl,source,{fetchImpl=fetch}={}){
   if(!actual.animated||actual.mime!==source.mime||actual.frames!==source.frames)throw new Error(`动图上传后格式或帧数发生变化（${source.frames} → ${actual.frames}），暂不保存草稿。`);
   if(source.mime==='image/gif'&&JSON.stringify(actual.delays)!==JSON.stringify(source.delays))throw new Error('动图上传后播放时序发生变化，暂不保存草稿。');
 }
-export async function migrateImages(html,{coverUrl='',client,cache={},cacheKey='',localFiles=new Map(),savedPaths=new Map(),generatedImages=new Map(),fetchImpl=fetch,onProgress=()=>{},onCache=()=>{}}){
+export async function migrateImages(html,{coverUrl='',client,cache={},cacheKey='',localFiles=new Map(),savedPaths=new Map(),generatedImages=new Map(),dividerSources=new Set(),fetchImpl=fetch,readDividerPixelsImpl,padImageImpl=padImage,onImageSizeRejected,onProgress=()=>{},onCache=()=>{}}){
   const doc=new DOMParser().parseFromString(html,'text/html');
   const mediaNodes=[...doc.querySelectorAll('img')].filter(node=>!wechatEmote(node));
   const sources=[...new Set(mediaNodes.map(n=>n.getAttribute('src')).concat(coverUrl||[]))];
-  const replacements=new Map(),images=new Map();
+  const replacements=new Map(),images=new Map(),notices=[];
+  const dividerAnchors=dividerSources.size?decorativeDividerAnchors(doc.body):new Map();
+  let removedDividers=0;
   for(let index=0;index<sources.length;index++){
     const src=sources[index];if(!src)throw new Error('正文包含缺少地址的图片');
     onProgress({index,total:sources.length,source:src,state:'loading'});
     const capture=src!==coverUrl?generatedImages.get(src):undefined;
-    let original,stage='download';
+    const occurrences=mediaNodes.filter(node=>node.getAttribute('src')===src);
+    let original,stage='download',attemptedSize;
     try{
       original=await downloadImage(src,{fetchImpl,localFiles,savedPaths});
+      if(src!==coverUrl&&dividerSources.has(src)&&occurrences.length&&occurrences.every(node=>dividerAnchors.has(node))&&
+        await isDecorativeDivider(original,readDividerPixelsImpl)){
+        for(const node of occurrences)dividerAnchors.get(node).remove();
+        removedDividers+=occurrences.length;
+        onProgress({index,total:sources.length,source:src,state:'done',decorative:true});
+        continue;
+      }
       // The previous version stored generated, potentially padded uploads
       // under a separate key. Only byte-preserving cache entries are reused.
-      const key=cacheKey+':'+original.hash;let uploaded=cache[key];
+      let key=cacheKey+':'+original.hash,uploaded=cache[key],sent=original;
       if(uploaded&&(!biliImageUrl(uploaded.url)||uploaded.padding))uploaded=null;
       if(!uploaded){
         stage='upload';
-        uploaded=await client.uploadImage(original.blob,{filename:original.hash.slice(0,16)+'.'+original.extension});
+        const upload=asset=>client.uploadImage(asset.blob,{filename:asset.hash.slice(0,16)+'.'+asset.extension});
+        try{uploaded=await upload(original);}
+        catch(error){
+          if(Number(error.code)!==4125014||typeof onImageSizeRejected!=='function')throw error;
+          const sizes=imagePaddingSizes(original);
+          const canSkip=src!==coverUrl&&!occurrences.some(node=>node.closest('[data-formula],[data-latex]'));
+          let decision;
+          try{decision=await onImageSizeRejected({index:index+1,total:sources.length,blob:original.blob,width:original.width,height:original.height,
+            mime:original.mime,bytes:original.size,occurrences:occurrences.length,cover:src===coverUrl,capture,canPad:sizes.length>0,canSkip,animated:original.animated});
+          }catch{throw error;}
+          if(decision==='skip'&&canSkip){
+            for(const node of occurrences){
+              // A caption stored on the image is still authored text.
+              const caption=node.getAttribute('data-caption');
+              if(caption&&!node.closest('figure')?.querySelector('figcaption'))node.replaceWith(doc.createTextNode(caption));
+              else node.remove();
+            }
+            notices.push({severity:'warning',message:`已按你的选择删除第 ${index+1} 张图片（${occurrences.length} 处），其余内容继续导入。`});
+            onProgress({index,total:sources.length,source:src,state:'done'});
+            continue;
+          }
+          if(decision!=='pad'||!sizes.length)throw error;
+          let lastError=error;
+          for(const size of sizes){
+            attemptedSize=size;
+            onProgress({index,total:sources.length,state:'retrying'});
+            const candidate=await padImageImpl(original,size);
+            if(candidate.mime!=='image/png'||candidate.animated||candidate.width!==size.width||candidate.height!==size.height)throw new Error('图片补边结果无效。');
+            // Store by the actual padded bytes. A future import of the same
+            // original still gets its own explicit decision after rejection.
+            const candidateKey=cacheKey+':'+candidate.hash;
+            const cached=cache[candidateKey];
+            try{
+              uploaded=cached&&!cached.padding&&biliImageUrl(cached.url)?cached:await upload(candidate);
+              sent=candidate;key=candidateKey;break;
+            }catch(next){lastError=next;if(Number(next.code)!==4125014)throw next;}
+          }
+          if(!uploaded)throw lastError;
+          notices.push({severity:'warning',message:`已按你的选择保留第 ${index+1} 张图片并补充透明边距（${original.width}×${original.height} → ${sent.width}×${sent.height}）。`});
+        }
         if(!biliImageUrl(uploaded.url))throw new Error('B站返回了非站内图片地址，已停止。');
         stage='verify';
         if(!uploaded.animationVerified)await verifyAnimation(uploaded.url,original,{fetchImpl});
-        uploaded={...uploaded,width:uploaded.width||original.width,height:uploaded.height||original.height,size:uploaded.size??original.size/1024,bytes:original.size,mime:original.mime,frames:original.frames,animated:original.animated};
+        uploaded={...uploaded,width:uploaded.width||sent.width,height:uploaded.height||sent.height,size:uploaded.size??sent.size/1024,bytes:sent.size,mime:sent.mime,frames:sent.frames,animated:sent.animated};
         cache[key]=uploaded;await onCache(cache);
       }else if(original.animated){stage='verify';await verifyAnimation(uploaded.url,original,{fetchImpl});}
       replacements.set(src,uploaded.url);images.set(uploaded.url,uploaded);
@@ -100,20 +180,23 @@ export async function migrateImages(html,{coverUrl='',client,cache={},cacheKey='
       const details=original?`（${original.width}×${original.height}，${original.extension.toUpperCase()}，${original.size} 字节）`:'';
       const origin=capture?`（第 ${capture.index} 处局部转图：${capture.reason}）`:'';
       const hint=capture&&Number(error.code)===4125014?'。请核对该局部是否可以保留为原生内容。':'';
-      const failure=new Error(`第 ${index+1} 张图片处理失败${details}${origin}：${error.message}${hint}`,{cause:error});
+      const retry=attemptedSize?`（已尝试补边至 ${attemptedSize.width}×${attemptedSize.height}）`:'';
+      const failure=new Error(`第 ${index+1} 张图片处理失败${details}${origin}${retry}：${error.message}${hint}`,{cause:error});
       let source='unknown';
       try{const url=new URL(src);source=url.protocol==='data:'?'embedded':url.origin+url.pathname;}catch{/* No unparsed source is logged. */}
       // Local diagnostics only: never include query tokens, fragments, image bytes,
       // authentication state or the full source article in console output.
-      failure.imageDiagnostic={index:index+1,total:sources.length,stage,source,code:error.code,...(capture?{raster:{index:capture.index,reason:capture.reason}}:{}),
+      failure.imageDiagnostic={index:index+1,total:sources.length,stage,source,code:error.code,...(capture?{raster:{index:capture.index,reason:capture.reason}}:{}),...(attemptedSize?{attemptedSize}:{}),
         ...(original?{mime:original.mime,width:original.width,height:original.height,bytes:original.size,sha256:original.hash,frames:original.frames}:{})};
       onProgress({index,total:sources.length,source:src,state:'error',message:failure.message});
       throw failure;
     }
   }
   for(const node of mediaNodes){
+    if(!doc.body.contains(node))continue;
     const src=node.getAttribute('src');node.setAttribute('src',replacements.get(src));
     for(const attr of [...node.attributes])if(/^(?:data-src|srcset|data-back|data-original|data-url|data-srcset)$/i.test(attr.name))node.removeAttribute(attr.name);
   }
-  return {html:doc.body.innerHTML,coverUrl:coverUrl?replacements.get(coverUrl):'',images,cache};
+  if(removedDividers)notices.push({severity:'info',message:`已略去 ${removedDividers} 张透明花边分隔装饰，保留正文配图。`});
+  return {html:doc.body.innerHTML,coverUrl:coverUrl?replacements.get(coverUrl):'',images,cache,notices};
 }

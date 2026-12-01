@@ -62,6 +62,66 @@ test('only renderer provenance identifies a screenshot; HTML markers and cover i
   }
 });
 
+test('a size rejection awaits the user and pads only after explicit retention, without caching that choice',async()=>{
+  const source=solidPng(1080,80),src='data:image/png;base64,'+source.toString('base64'),cache={};
+  const attempts=[],reviews=[],original=await inspectBlob(new Blob([source]));
+  let release;
+  const decision=new Promise(resolve=>{release=resolve;});
+  const options={cache,cacheKey:'account',fetchImpl:async()=>new Response(source),
+    onImageSizeRejected:async info=>{reviews.push(info);return decision;},
+    padImageImpl:async(asset,size)=>{assert.equal(asset.hash,original.hash);return inspectBlob(new Blob([solidPng(size.width,size.height)]));},
+    client:{uploadImage:async file=>{
+      const info=await inspectBlob(file);attempts.push([info.width,info.height]);
+      if(info.height<300)throw Object.assign(new Error('尺寸拒绝'),{code:4125014});
+      return {url:'https://i0.hdslb.com/bfs/new_dyn/approved.png',width:info.width,height:info.height,size:file.size/1024};
+    }}
+  };
+  const running=migrateImages(`<p>前文</p><img src="${src}"><p>后文</p>`,options);
+  while(!reviews.length)await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(attempts,[[1080,80]]);
+  assert.equal(reviews[0].canPad,true);assert.equal(reviews[0].canSkip,true);
+  assert.deepEqual(Buffer.from(await reviews[0].blob.arrayBuffer()),source);
+  release('pad');
+  const result=await running;
+  assert.deepEqual(attempts,[[1080,80],[1080,270],[1080,1080]]);
+  assert.equal(result.images.get('https://i0.hdslb.com/bfs/new_dyn/approved.png').height,1080);
+  assert.equal(result.notices[0].severity,'warning');assert.match(result.notices[0].message,/按你的选择/);
+  assert.equal(cache['account:'+original.hash],undefined);
+  await assert.rejects(migrateImages(`<img src="${src}">`,{...options,onImageSizeRejected:undefined}),/尺寸拒绝/);
+  assert.deepEqual(attempts.at(-1),[1080,80]);
+});
+
+test('explicitly skipping a rejected image leaves all surrounding text and the next image in order',async()=>{
+  const source=solidPng(1080,80),src='data:image/png;base64,'+source.toString('base64'),other='https://mmbiz.qpic.cn/example/content.png';
+  const uploadSizes=[];
+  const result=await migrateImages(`<p>前文</p><p><img src="${src}" data-caption="保留的说明"></p><p>中间正文</p><img src="${other}"><p>后文</p>`,{
+    fetchImpl:async url=>new Response(url===src?source:png),
+    onImageSizeRejected:async info=>{assert.equal(info.index,1);return 'skip';},
+    client:{uploadImage:async file=>{
+      const info=await inspectBlob(file);uploadSizes.push(info.width);
+      if(info.width===1080)throw Object.assign(new Error('尺寸拒绝'),{code:4125014});
+      return {...asset(),url:'https://i0.hdslb.com/bfs/new_dyn/second.png'};
+    }}
+  });
+  const doc=new DOMParser().parseFromString(result.html,'text/html');
+  assert.deepEqual(uploadSizes,[1080,1]);
+  assert.deepEqual([...doc.images].map(img=>img.src),['https://i0.hdslb.com/bfs/new_dyn/second.png']);
+  assert.equal(doc.body.textContent,'前文保留的说明中间正文后文');
+  assert.match(result.notices[0].message,/删除第 1 张图片/);
+});
+
+test('animations cannot be statically padded, and a user who stops leaves the original rejection intact',async()=>{
+  const src='data:image/gif;base64,'+Buffer.from(animatedGif()).toString('base64');
+  let uploads=0;
+  await assert.rejects(migrateImages(`<img src="${src}">`,{
+    fetchImpl:async()=>new Response(animatedGif()),
+    onImageSizeRejected:async info=>{assert.equal(info.canPad,false);assert.equal(info.animated,true);return 'pad';},
+    padImageImpl:()=>assert.fail('never pad an animation'),
+    client:{uploadImage:async()=>{uploads++;throw Object.assign(new Error('尺寸拒绝'),{code:4125014});}}
+  }),/尺寸拒绝/);
+  assert.equal(uploads,1);
+});
+
 test('only allows known image hosts, data bitmap images, and the exact WeChat emoji host',()=>{
   for(const url of ['https://mmbiz.qpic.cn/a/0?wx_fmt=gif','http://mmbiz.qpic.cn/a','https://res.wx.qq.com/mpres/emoji.png','data:image/gif;base64,R0lGODlh','https://i0.hdslb.com/bfs/new_dyn/a.png'])assert.equal(allowedImageUrl(url),true,url);
   for(const url of ['https://qpic.cn.evil.test/a','https://res.wx.qq.com.evil.test/a','https://other.wx.qq.com/a','https://u:p@mmbiz.qpic.cn/a','https://mmbiz.qpic.cn:9876/a','https://evil.test/?qpic.cn','javascript:alert(1)','data:image/svg+xml;base64,PHN2Zz4=','file:///secret','blob:https://example.com/a'])assert.equal(allowedImageUrl(url),false,url);

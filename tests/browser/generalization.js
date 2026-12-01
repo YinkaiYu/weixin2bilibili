@@ -133,6 +133,30 @@ document.querySelector('#run').onclick=async()=>{
     assert(rejected?.imageDiagnostic?.code===4125014&&rejected.imageDiagnostic.raster.index===1,'size rejection identifies the raster location');
     assert(fallback.warnings.some(text=>text.includes('第 1 处局部转图')&&text.includes(`${original.width}×${original.height}`)),'accepted screenshots also have visible size and reason warnings');
     results.push('通过：局部转图逐项提示，尺寸拒绝保留错误并定位截图');
+    let confirmed=false;const approved=[];
+    const kept=await migrateImages(cleanArticle(fallback.html).html,{
+      generatedImages:fallback.generatedImages,
+      onImageSizeRejected:async info=>{assert(info.canPad&&info.blob.size===original.size,'review uses original locally decoded image');confirmed=true;return 'pad';},
+      client:{uploadImage:async blob=>{
+        const info=await inspectBlob(blob);approved.push(info);
+        if(!confirmed)throw Object.assign(new Error('模拟 B站尺寸错误'),{code:4125014});
+        return {url:'https://i0.hdslb.com/bfs/mock/approved.png',width:info.width,height:info.height,size:info.size/1024};
+      }}
+    });
+    assert(confirmed&&approved.length===2&&approved[0].hash===original.hash,'only user confirmation permits padding');
+    const padded=approved[1];
+    assert(padded.width===original.width&&padded.height>original.height&&kept.notices.some(n=>n.message.includes('按你的选择')),'explicit padding reports actual size');
+    async function bitmapPixels(info){
+      const bitmap=await createImageBitmap(info.blob);
+      const canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;
+      const context=canvas.getContext('2d');context.drawImage(bitmap,0,0);bitmap.close();return context;
+    }
+    const before=await bitmapPixels(original),after=await bitmapPixels(padded);
+    const originalPixels=before.getImageData(0,0,original.width,original.height).data;
+    const paddedPixels=after.getImageData(0,Math.floor((padded.height-original.height)/2),original.width,original.height).data;
+    assert(originalPixels.every((byte,index)=>byte===paddedPixels[index]),'user-selected padding preserves original pixels');
+    assert(after.getImageData(0,0,1,1).data[3]===0,'new margin is transparent');
+    results.push('通过：用户确认后补边保留原画面');
     const marker=cleanArticle('<p><span style="background:linear-gradient(transparent 60%,var(--accent,#f4d58b) 40%)">未见过的高亮文字</span></p>');
     assert(marker.stats.adaptedGradientMarkers===1,'渐变变量fallback应解析为高亮色');
     const markerNative=toOpus(marker.html,{document});

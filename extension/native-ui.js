@@ -44,6 +44,16 @@
       .download-cover{display:block;margin-top:14px;padding:5px 10px;border:1px solid #d9eef6;border-radius:6px;background:#f1f9fc;color:#007dab;font-size:13px}.download-cover.error{border-color:#e5b8b7;color:#c43c39}
       .filename{display:block;flex:1;min-width:110px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#61666d;font-size:12px}
       .status{margin:16px 0 0;overflow-wrap:anywhere;color:#61666d;font-size:13px;white-space:pre-line}.status.error{color:#c43c39}.status.warning{color:#996815}.status.success{color:#16845c}
+      .image-review{margin-top:14px;padding:12px;border:1px solid #e4e7ed;border-radius:8px}
+      .image-preview{display:flex;align-items:center;justify-content:center;min-height:68px;background:#f1f2f3;border-radius:6px;overflow:hidden}
+      .image-original{display:block;min-width:0;max-width:100%}
+      .image-preview img,.image-preview canvas{display:block;max-width:100%;max-height:240px;object-fit:contain;background:repeating-conic-gradient(#e3e5e7 0% 25%,#fff 0% 50%) 0 0/16px 16px}
+      .image-title,.image-context{margin:0 0 10px;color:#61666d;overflow-wrap:anywhere}
+      .image-context{margin:10px 0 0}
+      .image-actions{display:flex;gap:8px;margin-top:12px}
+      .image-actions button{flex:1;min-height:42px;padding:6px 10px;border-radius:8px;font-weight:600}
+      .image-pad{background:#00a1d6;color:#fff}.image-skip{background:#fff;border:1px solid #d7dce2;color:#18191c}
+      .image-stop{display:block;margin:10px auto 0;padding:4px 10px;background:transparent;color:#61666d}
       .open,.recover,.new-draft{display:block;width:100%;margin-top:12px;min-height:40px;border:1px solid #00a1d6;border-radius:8px;color:#007dab;background:white;font-weight:600}
       .notices{margin-top:12px}.notice-group h3{margin:12px 0 6px;font-size:13px;font-weight:600}.notice-group[data-severity="error"] h3{color:#c43c39}.notice-group[data-severity="warning"] h3{color:#996815}.notice-group ul{margin:0;padding-left:18px;color:#61666d;font-size:13px;overflow-wrap:anywhere}.notice-group li+li{margin-top:6px}
       @media(max-width:520px){.launch{right:16px;bottom:84px}.overlay{padding:16px}.dialog{padding:24px;max-height:calc(100vh - 32px)}}
@@ -72,6 +82,19 @@
           </details>
         </form>
         <p class="status" role="status" aria-live="polite" hidden></p>
+        <section class="image-review" aria-label="图片处理选择" hidden>
+          <p class="image-title"></p>
+          <div class="image-preview">
+            <a class="image-original" target="_blank" rel="noopener" tabindex="0" aria-label="查看原图"><img alt="待处理图片"></a>
+            <canvas class="image-canvas" hidden aria-label="待处理图片预览"></canvas>
+          </div>
+          <p class="image-context" hidden></p>
+          <div class="image-actions">
+            <button class="image-pad" type="button">保留并补边</button>
+            <button class="image-skip" type="button">删除并继续</button>
+          </div>
+          <button class="image-stop" type="button">停止导入</button>
+        </section>
         <button class="open" type="button" hidden>打开草稿</button>
         <button class="recover" type="button" hidden>已确认没有草稿，重新导入</button>
         <button class="new-draft" type="button" hidden>另建新草稿</button>
@@ -89,9 +112,63 @@
   const submit = $('.primary'), fileInput = $('.html-file'), resources = $('.resource-files');
   const status = $('.status'), openButton = $('.open'), recoverButton = $('.recover'), newDraftButton = $('.new-draft'), notices = $('.notices');
   const downloadButton=$('.download-cover');
+  const imageReview=$('.image-review'),imageOriginal=$('.image-original'),imagePreview=imageOriginal.querySelector('img');
+  const imageCanvas=$('.image-canvas'),imagePad=$('.image-pad'),imageSkip=$('.image-skip'),imageStop=$('.image-stop');
   let busy = false, completed = false, saveUncertain = false, recoveredUnverified = false, draftUrl = '', priorFocus = null, controllerPromise;
   let currentNotices=[];
   let cover=null,coverDownloading=false,coverRevision=0,coverFailureMessage='';
+  let pendingImageReview=null;
+
+  function finishImageReview(decision){
+    const pending=pendingImageReview;
+    if(!pending)return;
+    pendingImageReview=null;
+    imagePreview.onerror=null;imagePreview.removeAttribute('src');imageOriginal.removeAttribute('href');
+    imageCanvas.width=0;imageCanvas.height=0;imageCanvas.hidden=true;
+    URL.revokeObjectURL(pending.url);
+    imageReview.hidden=true;
+    pending.resolve(decision);
+  }
+
+  function reviewImage(info){
+    if(!isEditorUrl(location.href)||pendingImageReview)return Promise.resolve('stop');
+    let url;
+    try{url=URL.createObjectURL(info.blob);}catch{return Promise.resolve('stop');}
+    return new Promise(resolve=>{
+      const pending={resolve,url};
+      pendingImageReview=pending;
+      $('.image-title').textContent=`第 ${info.index} 张图片 · ${info.width}×${info.height} · ${info.mime.replace('image/','').toUpperCase()}`;
+      const detail=[];
+      if(info.cover)detail.push('自定义封面');
+      if(info.capture)detail.push(`第 ${info.capture.index} 处局部转图（${info.capture.reason}），删除会同时移除图中的内容`);
+      if(info.occurrences>1)detail.push(`本文中出现 ${info.occurrences} 次`);
+      if(info.animated)detail.push('动图需保留动画，不能静态补边');
+      else if(!info.canPad)detail.push('当前尺寸无法安全补边');
+      $('.image-context').textContent=detail.join(' · ');$('.image-context').hidden=!detail.length;
+      imagePad.disabled=!info.canPad;imageSkip.hidden=!info.canSkip;
+      imageOriginal.hidden=false;imageCanvas.hidden=true;
+      imageOriginal.href=url;imagePreview.src=url;
+      imagePreview.onerror=async()=>{
+        // A page CSP can forbid a blob-backed IMG. A canvas preview uses the
+        // same locally downloaded bytes without any network request.
+        try{
+          const bitmap=await createImageBitmap(info.blob);
+          try{
+            if(pendingImageReview!==pending)return;
+            const scale=Math.min(1,1000/bitmap.width,600/bitmap.height);
+            imageCanvas.width=Math.max(1,Math.round(bitmap.width*scale));imageCanvas.height=Math.max(1,Math.round(bitmap.height*scale));
+            const context=imageCanvas.getContext('2d');if(!context)throw new Error('预览失败');
+            context.drawImage(bitmap,0,0,imageCanvas.width,imageCanvas.height);
+            imageOriginal.hidden=true;imageCanvas.hidden=false;
+          }finally{bitmap.close();}
+        }catch{if(pendingImageReview===pending)finishImageReview('stop');}
+      };
+      imageReview.hidden=false;
+      showStatus('B站不接受这张图片的尺寸，请选择处理方式。','warning');
+      if(overlay.hidden)open();
+      (info.canPad?imagePad:info.canSkip?imageSkip:imageStop).focus();
+    });
+  }
 
   function showStatus(message, kind = '') {
     status.textContent = String(message || '');
@@ -136,6 +213,7 @@
   }
 
   function close() {
+    finishImageReview('stop');
     overlay.hidden = true;
     coverRevision++;coverDownloading=false;
     downloadButton.disabled=busy;
@@ -246,7 +324,12 @@
       const localFiles = Array.from(resources.files || []);
       if (!controllerPromise) controllerPromise = import(chrome.runtime.getURL('lib/native-controller.js')).catch(error => { controllerPromise = undefined; throw error; });
       const controller = await controllerPromise;
-      const result = await controller.runImport({ sourceUrl, html, localFiles }, message => showStatus(message));
+      let reviewedImages=0;
+      const result = await controller.runImport({ sourceUrl, html, localFiles, onImageSizeRejected:async info=>{
+        const decision=await reviewImage(info);
+        if(decision==='pad'||decision==='skip')reviewedImages++;
+        return decision;
+      } }, message => showStatus(message));
       if (!safeDraftUrl(result?.draftUrl)) throw new Error('草稿已处理，但没有返回有效的草稿地址，请检查 B 站草稿箱。');
       completed = true;
       draftUrl = result.draftUrl;
@@ -260,10 +343,11 @@
       let counts=showNotices(result);
       if(!verified&&!counts.error)counts=showNotices(currentNotices,[{severity:'error',message:unchecked}]);
       const reviewRaster=verified&&!counts.error&&Number.isInteger(result.rasterized)&&result.rasterized>0;
-      const reviewStatus=reviewRaster?`草稿已保存，请核对 ${result.rasterized} 处局部转图`:'草稿已保存，请核对警告';
-      if(reviewRaster)notices.open=true;
-      showStatus(!verified?unchecked:counts.error?'草稿已保存，但有错误待处理':reviewRaster||counts.warning?reviewStatus:'草稿已保存',!verified||counts.error?'error':reviewRaster||counts.warning?'warning':'success');
-      if (verified && !counts.error && !reviewRaster) {
+      const reviewImages=verified&&!counts.error&&reviewedImages>0;
+      const reviewStatus=reviewRaster?`草稿已保存，请核对 ${result.rasterized} 处局部转图`:reviewImages?'草稿已保存，请核对图片处理结果':'草稿已保存，请核对警告';
+      if(reviewRaster||reviewImages)notices.open=true;
+      showStatus(!verified?unchecked:counts.error?'草稿已保存，但有错误待处理':reviewRaster||reviewImages||counts.warning?reviewStatus:'草稿已保存',!verified||counts.error?'error':reviewRaster||reviewImages||counts.warning?'warning':'success');
+      if (verified && !counts.error && !reviewRaster && !reviewImages) {
         try { await openDraft(); }
         catch (error) { recordFailure(error);showStatus(`草稿已保存。${error.message || '请点击打开草稿。'}`, 'error'); }
       }
@@ -282,13 +366,16 @@
       recordFailure(error);
       const message=error?.message || '导入失败，请重试。';
       showStatus(safeDraftUrl(error?.draftUrl)&&!message.includes('草稿')?`草稿已保存，但处理未完成。${message}`:message, 'error');
-    } finally { setBusy(false); }
+    } finally { finishImageReview('stop');setBusy(false); }
   }
 
   launch.addEventListener('click', () => open());
   $('.close').addEventListener('click', close);
   overlay.addEventListener('click', event => { if (event.target === overlay) close(); });
   form.addEventListener('submit', importArticle);
+  imagePad.addEventListener('click',()=>finishImageReview('pad'));
+  imageSkip.addEventListener('click',()=>finishImageReview('skip'));
+  imageStop.addEventListener('click',()=>finishImageReview('stop'));
   source.addEventListener('input', () => {
     if (busy) return;
     fileInput.value = '';
@@ -390,7 +477,7 @@
     readHash,
     setRouteActive(active) {
       host.style.display = active ? 'block' : 'none';
-      if (!active) overlay.hidden = true;
+      if (!active) {finishImageReview('stop');overlay.hidden = true;}
     },
   };
   }

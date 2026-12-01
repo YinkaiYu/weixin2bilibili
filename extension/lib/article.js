@@ -793,6 +793,32 @@ function firstCaptionCandidate(node) {
   return null;
 }
 
+// This is only the contextual half of divider recognition. The bitmap is
+// inspected later, before upload. No aspect ratio alone authorizes removal.
+export function decorativeDividerAnchors(body) {
+  const anchors=new Map();
+  const protectedContent='a,figure,figcaption,table,pre,code,blockquote,svg,math,hr,'+FORMULA_SELECTOR+','+[...UNSUPPORTED_MEDIA].join(',');
+  const described='[role],[title],[aria-label],[aria-labelledby],[aria-describedby],[data-caption],[data-lazy-bgimg],[data-sync-background-url],[data-sync-gradient]';
+  const prose=node=>node?.nodeType===1 && !node.matches(protectedContent) && !node.querySelector('img,'+protectedContent) &&
+    normalizedText(node.textContent).length>=24 && !firstCaptionCandidate(node) &&
+    !/^(?:图(?:注|片|源|中|为|示|[\d一二三四五六七八九十]+)|示意图|如图|上图|下图|figure\b|fig\.)/i.test(node.textContent.trim());
+  for(const image of body.querySelectorAll('img')){
+    if(image.closest(protectedContent)||image.matches(described)||!['','图片','image'].includes(normalizedText(image.getAttribute('alt')).toLowerCase())||
+      image.hasAttribute('data-sync-formula-image')||/latex|formula|equation|math/i.test(image.className||'')||
+      image.getAttribute('data-type')==='latex'||image.getAttribute('type')==='latex')continue;
+    let anchor=image;
+    while(anchor.parentElement&&anchor.parentElement!==body&&!normalizedText(anchor.parentElement.textContent)&&anchor.parentElement.querySelectorAll('img').length===1&&
+      !anchor.parentElement.querySelector(protectedContent))anchor=anchor.parentElement;
+    if(!anchor.matches('section,div,p')||anchor.closest(described)||anchor.querySelector(described)||
+      [anchor,...anchor.querySelectorAll('[style]')].some(node=>hasBackgroundImage(node.style)||cssColor(node.style.backgroundColor)?.[3]>0))continue;
+    if(anchor.style.textAlign!=='center'||!['0','0px','0em'].includes(anchor.style.lineHeight)||
+      !(parseFloat(anchor.style.marginTop)>0&&parseFloat(anchor.style.marginBottom)>0))continue;
+    const parent=anchor.parentElement;
+    if(prose(nextCaptionNode(anchor,parent,true))&&prose(nextCaptionNode(anchor,parent)))anchors.set(image,anchor);
+  }
+  return anchors;
+}
+
 function associateImageCaptions(body) {
   let associated=0,ambiguous=0;
   for(const image of [...body.querySelectorAll('img')]) {
@@ -1193,6 +1219,7 @@ export function cleanArticle(html, options = {}) {
   stats.removedDecorativeImages=removedDecorativeImages.length;
   stats.adaptedOutlinedHeadings=titles.outlinedHeadings;
   stats.removedDecorativeBackgrounds+=titles.outlinedBackgrounds;
+  const possibleDividers=decorativeDividerAnchors(body);
   // Inspect empty decorations while ancestors still have their original CSS
   // transforms; the sanitization loop strips those layout-only properties.
   for(const element of body.querySelectorAll('[data-lazy-bgimg],[style]')) {
@@ -1366,7 +1393,18 @@ export function cleanArticle(html, options = {}) {
   if (stats.removedImagePlaceholders) warnings.push(`已清除 ${stats.removedImagePlaceholders} 个没有内容的微信图片占位标签。`);
   if (stats.removedDecorativeBackgrounds || stats.removedSmallDecorations) warnings.push(`已略去 ${stats.removedDecorativeBackgrounds+stats.removedSmallDecorations} 处装饰背景，保留正文文字和内容图片。`);
   const localAssets = [...body.querySelectorAll('img[data-local-path]')].map(img => ({sourceUrl: img.getAttribute('src'), localPath: img.getAttribute('data-local-path')}));
-  return { html: body.innerHTML.trim(), warnings, blockingIssues: getBlockingIssues(body), stats: { ...stats, ...summarize(body) }, localAssets, removedDecorativeImages };
+  // Retain original context evidence before sanitization removes links or
+  // accessibility attributes. A source shared with a content figure remains.
+  const dividerSources=[];
+  if(possibleDividers.size){
+    const surviving=decorativeDividerAnchors(body),bySource=new Map();
+    for(const image of body.querySelectorAll('img')){
+      const src=image.getAttribute('src');
+      bySource.set(src,(bySource.get(src)??true)&&possibleDividers.has(image)&&surviving.has(image));
+    }
+    for(const [src,possible] of bySource)if(src&&possible)dividerSources.push(src);
+  }
+  return { html: body.innerHTML.trim(), warnings, blockingIssues: getBlockingIssues(body), stats: { ...stats, ...summarize(body) }, localAssets, removedDecorativeImages, dividerSources };
 }
 
 export function parseArticle(html, options = {}) {

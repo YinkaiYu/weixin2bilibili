@@ -279,6 +279,39 @@ test('makes generated screenshots visible before opening an otherwise verified d
   }finally{ui.close();}
 });
 
+test('shows a local rejected image and waits for an explicit padding, deletion or stop decision',async()=>{
+  for(const [selector,expected] of [['.image-pad','pad'],['.image-skip','skip'],['.image-stop','stop'],['.close','stop']]){
+    let action,created=0,revoked=0;
+    const ui=setup({runImport:async payload=>{
+      action=await payload.onImageSizeRejected({index:7,total:12,width:1080,height:80,mime:'image/png',blob:new ui.window.Blob(['bitmap'],{type:'image/png'}),occurrences:1,canPad:true,canSkip:true});
+      if(action==='stop')throw new Error('已停止导入');
+      return {draftUrl:DRAFT,verified:true,warnings:['已按你的选择处理图片。']};
+    }});
+    try{
+      ui.window.URL.createObjectURL=()=>{created++;return 'blob:https://member.bilibili.com/local-preview';};
+      ui.window.URL.revokeObjectURL=()=>{revoked++;};
+      ui.$('.launch').click();ui.enterUrl();ui.submit();await tick();
+      assert.equal(action,undefined);
+      assert.equal(ui.$('.image-review').hidden,false);
+      assert.match(ui.$('.image-title').textContent,/1080×80/);
+      assert.equal(ui.$('.image-original img').src,'blob:https://member.bilibili.com/local-preview');
+      assert.equal(ui.$('.primary').disabled,true);
+      assert.equal(ui.messages.length,0);
+      ui.$(selector).click();await tick();
+      assert.equal(action,expected);assert.equal(created,1);assert.equal(revoked,1);
+      assert.equal(ui.$('.image-review').hidden,true);
+      assert.equal(ui.$('.image-original img').hasAttribute('src'),false);
+      assert.equal(ui.messages.length,0,'keep the result visible after an explicit image decision');
+      if(expected!=='stop'){
+        assert.equal(ui.$('.notices').open,true);
+        assert.equal(ui.$('.open').hidden,false);
+        ui.$('.open').click();await tick();
+        assert.equal(ui.messages[0].type,'OPEN_SAVED_DRAFT');
+      }
+    }finally{ui.close();}
+  }
+});
+
 test('keeps ordinary information separate from warnings and errors',async()=>{
   const ui=setup({runImport:async()=>({draftUrl:DRAFT,verified:true,notices:[{severity:'info',message:'上下标已转换为原生公式'}]})});
   try{
