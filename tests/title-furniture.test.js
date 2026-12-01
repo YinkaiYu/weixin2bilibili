@@ -34,6 +34,31 @@ test('dark syntax themes do not rasterize actual code blocks',()=>{
     assert.deepEqual(native.content.paragraphs,[{para_type:8,code:{lang:'',content:source+'\n  next line'}}]);
   }
 });
+
+test('keeps independent figures and formulas native in pale framed prose with inherited markers',()=>{
+  for(const [background,ink,marker,id,formula] of [['#eff2f7','#345','#abdef0','sample-a','x^2'],['#faf3e2','#743','#f3ddb2','sample-b','R=UI']]){
+    const src='https://mmbiz.qpic.cn/'+id+'.png';
+    const picture=`<p style="text-align:center"><strong style="background-image:linear-gradient(transparent 60%, ${marker} 40%)"><span><img src="${src}"></span></strong></p>`;
+    const block=`<section style="background:${background};color:${ink};border:2px solid #567;padding:12px"><p>解释<sup></sup>引用<sup>[1]</sup></p>${picture}<p>关系式 <span data-formula="${formula}"></span></p></section>`;
+    const result=cleanArticle(block),doc=parse(result.html);
+    assert.deepEqual(result.blockingIssues,[]);
+    assert.equal(result.stats.removedAnswerPanelBackgrounds,1);
+    assert.equal(result.stats.superscripts,1);
+    assert.equal(doc.querySelector('img').src,src);
+    assert.equal(doc.querySelector('[data-formula]').getAttribute('data-formula'),formula);
+    assert.equal(findRasterTargets(doc).length,0);
+    const url='https://i0.hdslb.com/bfs/mock/image.png';doc.querySelector('img').src=url;
+    const native=toOpus(doc.body.innerHTML,{document:doc,images:new Map([[url,{width:600,height:300,size:80}]])});
+    assert.deepEqual(native.blockingIssues,[]);
+    assert.equal(native.stats.images,1);
+    assert.equal(native.stats.formulas,2);
+    // A diagram with text mixed into its marked wrapper or a much darker
+    // framed surface retains the fallback instead of losing meaningful paint.
+    assert.equal(cleanArticle(block.replace('<span><img','图中标注<span><img')).stats.removedAnswerPanelBackgrounds,0);
+    assert.equal(cleanArticle(block.replace(background,'#333')).stats.removedAnswerPanelBackgrounds,0);
+    assert.ok(cleanArticle(picture.replace('<strong','<strong aria-label="色彩图例"')).blockingIssues.length);
+  }
+});
 const poster=(count,title='A different subject',color='#362866')=>`<header style="display:grid;grid-template-columns:100%">${Array.from({length:count},(_,i)=>`<section style="grid-area:1/1"><div style="pointer-events:none;line-height:0">${picture('random-'+i)}</div></section>`).join('')}<section style="grid-area:1/1;font-size:32px;color:${color}"><strong>${title}</strong></section></header>`;
 const frame=(width,title,chapter=false)=>`<section style="display:flex;justify-content:center"><div><div style="width:${width}px">${picture('left')}</div></div><div style="font-size:20px">${chapter?'<p><b>CHAPTER 7</b></p>':''}<p><strong>${title}</strong></p></div>${chapter?'':`<div><div style="transform:scaleX(-1);width:${width}px">${picture('right')}</div></div>`}</section>`;
 

@@ -7,7 +7,7 @@ const SVG_TAGS = new Set('svg g path rect circle ellipse line polyline polygon t
 const MATH_TAGS = new Set('math mrow mi mn mo mtext mspace ms mfrac msqrt mroot msub msup msubsup munder mover munderover mtable mtr mtd mfenced menclose semantics annotation'.split(' '));
 const UNSUPPORTED_MEDIA = new Set('iframe video audio canvas object embed mpvoice qqmusic mp-common-videosnap mp-common-mpaudio mp-common-profile mp-common-product'.split(' '));
 const DROP_TAGS = new Set('script style link meta base noscript template form input button select textarea'.split(' '));
-const EMPTY_BLOCKS = new Set('p div section article header footer span h1 h2 h3 h4 h5 h6 blockquote li pre'.split(' '));
+const EMPTY_BLOCKS = new Set('p div section article header footer span h1 h2 h3 h4 h5 h6 blockquote li pre sup sub'.split(' '));
 const STYLE_PROPS = new Set('color background-color background-position background-repeat background-size background-attachment font-weight font-style text-decoration text-decoration-line font-size font-family vertical-align text-align line-height letter-spacing white-space width height min-width min-height max-width max-height box-sizing margin margin-top margin-bottom margin-left margin-right padding padding-top padding-bottom padding-left padding-right border border-top border-bottom border-left border-right border-color border-width border-style border-radius display justify-content align-content align-items align-self flex flex-basis flex-grow flex-shrink flex-direction flex-wrap gap row-gap column-gap order'.split(' '));
 // Chromium can enumerate expanded longhands even when the original inline style
 // used a permitted shorthand. Keep their equivalent forms as well (JSDOM does
@@ -246,7 +246,7 @@ function resolveGradientVariables(value,element,chain=[]) {
 }
 
 function gradientMarkerColor(value,element) {
-  if(!['span','strong','b','em','i','u','s','a'].includes(element.localName) || element.querySelector('p,section,div,img,svg,math,table')) return '';
+  if(!['span','strong','b','em','i','u','s','a'].includes(element.localName) || element.querySelector('p,section,div,svg,math,table')) return '';
   const ownSolid=cssColor(element.style.backgroundColor);
   if(ownSolid?.[3]>0) return '';
   const match=value.match(/^linear-gradient\((.*)\)$/i);
@@ -285,6 +285,15 @@ function normalizeGradientBackgrounds(body) {
     }
     const marker=gradientMarkerColor(gradient,element);
     if(marker) {
+      // A text marker inherited by an otherwise standalone picture has no
+      // textual target. Keep the picture itself in its original position.
+      if(element.querySelector('img')) {
+        if(normalizedText(element.textContent)||element.matches(FORMULA_SELECTOR)||element.querySelector(FORMULA_SELECTOR)||element.querySelectorAll('img').length!==1 ||
+          ['role','aria-label','title','data-caption'].some(name=>element.hasAttribute(name))) {
+          element.setAttribute('data-sync-gradient','true');counts.raster++;continue;
+        }
+        clearDecorativeBackground(element);counts.decorative++;continue;
+      }
       element.style.removeProperty('background-image');
       element.style.backgroundColor=marker;counts.markers++;continue;
     }
@@ -353,7 +362,17 @@ function framedTextCard(element) {
   };
   if([...element.querySelectorAll('[role],[aria-label]')].some(node=>!isFormulaFallback(node))) return false;
   const graphics=[...element.querySelectorAll('img,svg,math,video,audio,canvas,object,embed,iframe')];
-  if(graphics.some(node=>!isFormulaFallback(node))) return false;
+  // A pale framed formula card can also contain independent illustrations.
+  // Their image bytes and captions do not rely on the surrounding paper.
+  const paleFormulaCard=Boolean(element.querySelector(FORMULA_SELECTOR)) &&
+    (1.05/(luminance(blend(background,[255,255,255]))+.05))<=1.6;
+  const standalonePicture=node=>{
+    if(!paleFormulaCard||node.localName!=='img')return false;
+    const block=node.closest('p,section,div');
+    return block!==element&&!normalizedText(block.textContent)&&block.querySelectorAll('img').length===1 &&
+      !block.querySelector('svg,math,table,video,audio,canvas,object,embed,iframe,'+FORMULA_SELECTOR);
+  };
+  if(graphics.some(node=>!isFormulaFallback(node)&&!standalonePicture(node))) return false;
   return true;
 }
 
@@ -950,7 +969,15 @@ function footerEditorCredit(recap, popularHeading) {
     credit = credit.previousElementSibling;
   }
   if (!credit || !followsRecap(recap, credit)) return null;
-  if (!credit.matches('p,div,section') || credit.querySelector(media + ',p,div,section,ul,ol,blockquote,figure,hr,br')) return null;
+  if (!credit.matches('p,div,section') || credit.querySelector(media + ',ul,ol,blockquote,figure,hr,br')) return null;
+  // A single chain of block wrappers still represents one independent credit.
+  // Recap cards with separate title/body blocks cannot match.
+  for(let wrapper=credit;wrapper.querySelector('p,div,section');) {
+    const children=[...wrapper.children].filter(child=>normalizedText(child.textContent)||child.querySelector(media));
+    if(children.length!==1 || !children[0].matches('p,div,section') ||
+      normalizedText(wrapper.textContent)!==normalizedText(children[0].textContent))return null;
+    wrapper=children[0];
+  }
   return /^编辑[:：][^。！？!?]{1,80}$/.test(normalizedText(credit.textContent)) ? credit : null;
 }
 

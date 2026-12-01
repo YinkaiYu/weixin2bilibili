@@ -194,7 +194,7 @@ for (const expected of expectations) {
 }
 
 const videoFixture=path.join(fixtureDir,'这段难听的声音，竟然这么好看？这可能是最适合用眼睛“听”的实验之一 _ 正经玩.html');
-test('saved WeChat video article preserves pre-recap text and media order in both player representations', {skip:!fs.existsSync(videoFixture)},()=>{
+test('saved WeChat video article preserves pre-recap text, credit and media order in both player representations', {skip:!fs.existsSync(videoFixture)},()=>{
   const source=fs.readFileSync(videoFixture,'utf8'),parser=new DOMParser();
   const raw=parser.parseFromString(source,'text/html'),body=raw.querySelector('#js_content');
   const players=[...body.querySelectorAll('span.video_iframe')];
@@ -208,6 +208,8 @@ test('saved WeChat video article preserves pre-recap text and media order in bot
   assert.ok(boundary,'reviewed body boundary');
   const range=raw.createRange();range.selectNodeContents(body);range.setEndBefore(boundary);
   const reviewed=raw.createElement('main');reviewed.append(range.cloneContents());
+  const credit=[...body.querySelectorAll('p')].find(node=>compact(node.textContent)==='编辑：LogicMoriaty&Wonder');
+  assert.ok(credit);reviewed.append(credit.cloneNode(true));
   for(const [index,player] of [...reviewed.querySelectorAll('span.video_iframe')].entries()){
     const cover=raw.createElement('img');cover.src=posters[index];player.replaceWith(cover);
   }

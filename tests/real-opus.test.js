@@ -12,6 +12,7 @@ import { toOpus } from '../extension/lib/opus.js';
 const directory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '测试文章');
 const document = new JSDOM('').window.document;
 const cases = [
+  { name: '一团抓不住的火会有质量吗？可以放到电子秤上称吗？_ No.540.html', tail: '投票', raster: 0, images: 8, formulas: 20, captions: 0 },
   { name: '美瞳爱好者集合，新眼珠享新人生.html', raster: 0, images: 21, formulas: 0, captions: 4 },
   { name: '细思极恐！为什么我们在三维空间里永远走不出镜像？.html', raster: 0, images: 3, formulas: 82, captions: 0 },
   { name: '今年诺奖奖金又上涨了一百万？！发了125年，诺贝尔的钱为什么越花越多？.html', raster: 0, images: 13, formulas: 0, captions: 7 },
@@ -31,7 +32,7 @@ function assertText(actual,expected,message){
   assert.ok(actual===expected,`${message}; first difference ${index}, lengths ${actual.length}/${expected.length}; actual ${JSON.stringify(actual.slice(Math.max(0,index-20),index+60))}; expected ${JSON.stringify(expected.slice(Math.max(0,index-20),index+60))}`);
 }
 const formulaSources=body=>[...(body.matches?.('[data-formula],[data-latex]')?[body]:[]),...body.querySelectorAll('[data-formula],[data-latex]')].filter(node=>!node.parentElement.closest('[data-formula],[data-latex]')).map(node=>node.getAttribute('data-formula')||node.getAttribute('data-latex'));
-const scriptSources=body=>[...body.querySelectorAll('sup,sub')].map(node=>({tag:node.localName,text:node.textContent}));
+const scriptSources=body=>[...body.querySelectorAll('sup,sub')].filter(node=>compact(node.textContent)||node.querySelector('img,svg,math,[data-formula],[data-latex]')).map(node=>({tag:node.localName,text:node.textContent}));
 const latexKey=latex=>compact(latex).replace(/^\[|\]$/g,'');
 
 const newerScienceSample=path.join(directory,'这东西怎么还搞区别对待？偏偏只对你闪闪发亮！ _ 正经玩.html');
@@ -57,7 +58,7 @@ function sourceBaseline(html,sample){
   const range=raw.createRange();range.selectNodeContents(body);range.setEndBefore(marker);
   const retained=raw.createElement('main');retained.append(range.cloneContents());
   if(sample.tail==='上期回顾'){
-    const credit=[...body.querySelectorAll('p')].find(p=>compact(p.textContent)==='编辑：晨曙＆Spin');
+    const credit=[...body.querySelectorAll('p')].find(p=>compact(p.textContent)===(sample.credit||'编辑：晨曙＆Spin'));
     assert.ok(credit,'independently reviewed standalone source credit');
     retained.append(credit.cloneNode(true));
   }
@@ -73,7 +74,9 @@ function sourceBaseline(html,sample){
   if(sample.name.includes('厉娜')) for(const [index,image] of [...retained.querySelectorAll('img')].entries()) if(!contentFigureIndices.includes(index))image.remove();
   // Reviewed header assets 0–12: opening promotion, paper, clip, waves, leaves and flowers.
   if(sample.name.includes('美瞳')) for(const [index,image] of [...retained.querySelectorAll('img')].entries()) if(index<=12)image.remove();
-  return {body:retained,text:compact(retained.textContent),images:[...retained.querySelectorAll('img')].map(image=>image.getAttribute('data-src')||image.getAttribute('src')||'').filter(Boolean),formulas:formulaSources(retained),scripts:scriptSources(retained)};
+  const withoutFormulaPreviews=retained.cloneNode(true);
+  for(const preview of withoutFormulaPreviews.querySelectorAll('[data-formula],[data-latex]'))preview.remove();
+  return {body:retained,text:compact(retained.textContent),textWithoutFormulaPreviews:compact(withoutFormulaPreviews.textContent),images:[...retained.querySelectorAll('img')].map(image=>image.getAttribute('data-src')||image.getAttribute('src')||'').filter(Boolean),formulas:formulaSources(retained),scripts:scriptSources(retained)};
 }
 
 function scriptText(latex){
@@ -81,6 +84,25 @@ function scriptText(latex){
   // plus its script. Explicit authored LaTeX is checked separately by identity.
   return latex.replace(/\\color\{[^{}]*\}/g,'').replace(/\\(?:text|mathrm|mathbf|boldsymbol|mathit|mathsf|mathtt)\b/g,'').replace(/[{}_^]/g,'').replace(/\\([%&#$])/g,'$1');
 }
+
+const starSample='耗资100亿美元的韦伯望远镜，同款绝美星芒竟然用几根废铜丝就能复刻？ _ 正经玩.html';
+test('nested editor credit in saved science article reaches the final editable paragraph',{skip:!fs.existsSync(path.join(directory,starSample))},()=>{
+  const source=fs.readFileSync(path.join(directory,starSample),'utf8');
+  const baseline=sourceBaseline(source,{name:starSample,tail:'上期回顾',credit:'编辑：LogicMoriaty&Wonder'});
+  const parsed=parseArticle(source,{document});
+  const doc=new document.defaultView.DOMParser().parseFromString(parsed.html,'text/html');
+  assertText(compact(doc.body.textContent),baseline.text,'all pre-recap text plus the reviewed credit remains');
+  assert.deepEqual([...doc.images].map(img=>img.src),baseline.images);
+  assert.deepEqual(formulaSources(doc.body),baseline.formulas);
+  assert.equal(findRasterTargets(doc).length,0);
+  const images=new Map();
+  for(const [index,img] of [...doc.images].entries()){
+    img.src='https://i0.hdslb.com/bfs/mock/'+index+'.png';images.set(img.src,{width:680,height:320,size:80});
+  }
+  const native=toOpus(doc.body.innerHTML,{document,images});
+  assert.deepEqual(native.blockingIssues,[]);
+  assert.equal(native.content.paragraphs.at(-1).text.nodes.map(node=>node.word?.words||'').join('').trim(),'编辑：LogicMoriaty & Wonder');
+});
 
 const codeSample=path.join(directory,'AI给出了黎曼猜想的证明，人类凭什么相信它？.html');
 test('saved formal mathematics article keeps its code and figures native',{skip:!fs.existsSync(codeSample)},()=>{
@@ -213,7 +235,7 @@ for (const sample of cases) {
     const nativeWords=result.content.paragraphs.flatMap(p=>p.text?.nodes||[]).filter(n=>n.node_type===1).map(n=>n.word);
     const nativeText=nativeWords.map(word=>word.words).join('');
     const representedText=result.content.paragraphs.map(paragraph=>paragraph.pic?.pics.map(picture=>uploaded.get(picture.url).text+(picture.comment||'')).join('')||(paragraph.text?.nodes||[]).map(node=>node.word?.words||node.link?.show_text||(node.formula?(explicitFormulaNodes.has(node)?'':scriptText(node.formula.latex_content)):'')).join('')).join('');
-    assertText(compact(representedText),baseline.text,'native words, captions, script text and recorded raster text jointly preserve the independent source text');
+    assertText(compact(representedText),baseline.textWithoutFormulaPreviews,'native words, captions, script text and recorded raster text jointly preserve the independent source text; authored LaTeX is checked separately');
     if (sample.name.includes('正经玩')) {
       const last=result.content.paragraphs.at(-1);
       assert.equal(last.text.nodes[0].word.words,'编辑：晨曙＆Spin');

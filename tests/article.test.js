@@ -72,6 +72,21 @@ test('does not restore credits from nested recap cards, recommendations, or give
   }
 });
 
+test('retains a single independent editor credit inside nested footer wrappers',()=>{
+  for(const [outer,inner,name] of [['section','p','甲 &amp; 乙'],['div','section','Alex / Lin']]){
+    const credit=`<${outer} style="color:#345"><div><${inner}><strong>编辑：${name}</strong></${inner}></div></${outer}>`;
+    const result=cleanArticle(`<p>正文</p><section><h2>上期回顾</h2><p>旧文章</p></section><div>${credit}<section>近期热门文章Top10</section><p>榜单</p></div>`);
+    const body=doc(result.html).body;
+    assert.equal(body.children.length,2);
+    assert.equal(body.lastElementChild.textContent,doc(credit).body.textContent);
+    assert.ok(body.lastElementChild.querySelector('strong'));
+    assert.equal(body.lastElementChild.style.color,'rgb(51, 68, 85)');
+    assert.equal(cleanArticle(result.html).html,result.html);
+    const multi=credit.replace('</strong>','</strong><br>其他推广');
+    assert.equal(doc(cleanArticle(`<p>正文</p><h2>往期回顾</h2>${multi}<h2>近期热门文章Top10</h2>`).html).body.textContent,'正文');
+  }
+});
+
 test('strips external link destination and raw URLs, blank spacer blocks and unsafe content', () => {
   const result = cleanArticle(`<div><p>&nbsp;<br></p><section><p> </p></section><p><a href="https://external.test" onclick="x()">保留标签</a> https://external.test/a。</p>
     <p style="background-image:url(https://evil.test);color:blue" onclick="alert(1)">安全文字<script>alert(1)</script><img data-src="https://mmbiz.qpic.cn/ok.png" srcset="https://evil.test 2x" onerror="alert(1)"></p></div>`);
