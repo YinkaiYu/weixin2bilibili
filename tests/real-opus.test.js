@@ -82,6 +82,32 @@ function scriptText(latex){
   return latex.replace(/\\color\{[^{}]*\}/g,'').replace(/\\(?:text|mathrm|mathbf|boldsymbol|mathit|mathsf|mathtt)\b/g,'').replace(/[{}_^]/g,'').replace(/\\([%&#$])/g,'$1');
 }
 
+const codeSample=path.join(directory,'AI给出了黎曼猜想的证明，人类凭什么相信它？.html');
+test('saved formal mathematics article keeps its code and figures native',{skip:!fs.existsSync(codeSample)},()=>{
+  const source=fs.readFileSync(codeSample,'utf8');
+  const parser=new document.defaultView.DOMParser();
+  const raw=parser.parseFromString(source,'text/html');
+  const code=raw.querySelector('#js_content pre code').cloneNode(true);
+  for(const br of code.querySelectorAll('br'))br.replaceWith(raw.createTextNode('\n'));
+  const parsed=parseArticle(source,{document});
+  const doc=parser.parseFromString(parsed.html,'text/html');
+  assert.equal(parsed.stats.removedSmallDecorations,6);
+  assert.equal(parsed.stats.gifs,1);
+  assert.equal(parsed.stats.formulas,5);
+  assert.deepEqual(parsed.blockingIssues,[]);
+  assert.equal(findRasterTargets(doc).length,0);
+  const images=new Map();
+  for(const [index,img] of [...doc.images].entries()){
+    img.src='https://i0.hdslb.com/bfs/mock/'+index+'.png';
+    images.set(img.src,{width:600,height:500,size:80});
+  }
+  const native=toOpus(doc.body.innerHTML,{document,images});
+  assert.deepEqual(native.blockingIssues,[]);
+  assert.equal(native.stats.images,20);
+  // The trailing blank editor line is removed by ordinary empty-line cleanup.
+  assert.deepEqual(native.content.paragraphs.filter(p=>p.code).map(p=>p.code.content),[code.textContent.replace(/[\u200B-\u200D\uFEFF]/g,'').replace(/\n$/,'')]);
+});
+
 // Structural integration only: local HTML -> actual raster target selection ->
 // mocked completed raster blocks/uploads -> actual native converter. No network,
 // page script execution, canvas output, or real Bilibili writes take place here.

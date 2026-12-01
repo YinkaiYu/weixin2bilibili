@@ -154,6 +154,23 @@ function decorativeBackgroundKind(element) {
   const text=normalizedText(element.textContent);
   if (!text) {
     if(['presentation','none'].includes(element.getAttribute('role')?.trim().toLowerCase()))return 'empty';
+    // A translated icon slot in a centered two-part heading is template
+    // furniture. The compensating row translation distinguishes it from an
+    // ordinary small illustration placed beside text.
+    let slot=element;
+    const shift=node=>Number(node.style.transform.match(/^translate(?:3d|X)?\(\s*(-?[\d.]+)px(?:,\s*0px(?:,\s*0px)?)?\s*\)$/i)?.[1]);
+    while(slot.parentElement?.childElementCount===1 && !normalizedText(slot.parentElement.textContent))slot=slot.parentElement;
+    const headingRow=slot.parentElement;
+    const heading=headingRow?.childElementCount===2?slot.nextElementSibling:null;
+    if(heading && ['flex','inline-flex'].includes(headingRow.style.display) && headingRow.style.justifyContent==='center' &&
+      !headingRow.closest('figure,figcaption,table,pre,code,blockquote') && !headingRow.querySelector(DECORATION_CONTENT) &&
+      ![slot,...slot.querySelectorAll('*')].some(node=>['role','aria-label','aria-labelledby','aria-describedby','title','alt','data-caption'].some(name=>node.hasAttribute(name))) &&
+      ![slot,...slot.querySelectorAll('*')].some(node=>node!==element&&(node.hasAttribute('data-lazy-bgimg')||hasBackgroundImage(node.style))) &&
+      [slot,...slot.querySelectorAll('*')].some(node=>shift(node)>0 && shift(node)<=parseFloat(element.style.width) && Math.abs(shift(node)+shift(headingRow))<=parseFloat(element.style.width)/2) && shift(headingRow)<0 &&
+      element.style.backgroundSize==='contain' && element.style.backgroundRepeat==='no-repeat' &&
+      normalizedText(heading.textContent).length<=80 && heading.querySelector('strong,b,h1,h2,h3,h4,h5,h6') &&
+      ['width','height'].every(key=>/^[\d.]+px$/.test(element.style[key])&&parseFloat(element.style[key])>0&&parseFloat(element.style[key])<=4*captionTextStyle(heading).size) &&
+      !firstCaptionCandidate(nextCaptionNode(headingRow,element.ownerDocument.body)) && textReadableWithoutImage(heading))return 'empty';
     const row=element.parentElement,siblings=row?[...row.children].filter(node=>node!==element):[];
     const label=siblings.length===1?siblings[0]:null;
     if(label && ['flex','inline-flex'].includes(row.style.display) && !row.closest('figure,figcaption,table,pre,code') &&
@@ -1041,6 +1058,14 @@ export function cleanArticle(html, options = {}) {
   stats.flattenedCharacterHeadings=flattenCharacterCardHeadings(body);
   const removedDecorativeImages=[...removeDeclaredDecorativeImages(body,imageIndices),...removeTitleFurniture(body,imageIndices)];
   stats.removedDecorativeImages=removedDecorativeImages.length;
+  // Inspect empty decorations while ancestors still have their original CSS
+  // transforms; the sanitization loop strips those layout-only properties.
+  for(const element of body.querySelectorAll('[data-lazy-bgimg],[style]')) {
+    if(!body.contains(element)||!(element.getAttribute('data-lazy-bgimg')||/^url\(/i.test(element.style.backgroundImage)))continue;
+    if(decorativeBackgroundKind(element)==='empty') {
+      element.remove();stats.removedSmallDecorations++;
+    }
+  }
   const cardDecorations=clearTextCardDecorations(body);
   stats.removedAnswerPanelBackgrounds=cardDecorations.panels;
   stats.removedFormulaCardDecorations=cardDecorations.formulas;

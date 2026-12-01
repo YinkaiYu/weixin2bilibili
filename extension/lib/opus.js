@@ -336,6 +336,10 @@ export function analyzeNativeTextBackgrounds(input) {
       return;
     }
     if(node.nodeType!==1||SKIP.has(node.tagName)||headings.some(item=>item.element===node))return;
+    // Plain code blocks use the editor's own syntax theme rather than native
+    // text highlights. Their source foreground/background cannot force a raster.
+    if(node.tagName==='PRE' && node.querySelector('code') && !questionNavigationLines(node) &&
+      !node.querySelector('img,svg,math,table,[data-formula],[data-latex],[data-sync-unsupported],[data-sync-background-url],[data-sync-gradient]'))return;
     const paint=paintedBackground(node);
     const style=stylesFor(node,carry);
     const owner=paint.painted?node:backgroundElement;

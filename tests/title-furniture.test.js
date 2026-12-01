@@ -4,9 +4,36 @@ import {JSDOM} from 'jsdom';
 import {cleanArticle} from '../extension/lib/article.js';
 import {findRasterTargets} from '../extension/lib/raster.js';
 import {classifyImportMessages} from '../extension/lib/import-notices.js';
+import {toOpus} from '../extension/lib/opus.js';
 globalThis.DOMParser=new JSDOM('').window.DOMParser;
 const parse=html=>new DOMParser().parseFromString(html,'text/html');
 const picture=(id,extra='')=>`<img src="https://mmbiz.qpic.cn/${id}.png" alt="图片" ${extra}>`;
+
+test('offset background icons next to centered headings are removed while unknown artwork remains',()=>{
+  for(const [title,size,color] of [['相变实验',26,'#314159'],['New findings',42,'#ab4321']]){
+    const icon=`<section style="width:${size}px;height:${size}px;display:inline-block;background-size:contain;background-repeat:no-repeat" data-lazy-bgimg="https://mmbiz.qpic.cn/icon-${size}.png"></section>`;
+    const row=`<section style="display:flex;justify-content:center;transform:translate3d(-${size/2}px,0px,0px)"><div><div style="transform:translateX(${size/2}px)">${icon}</div></div><section style="color:${color};font-size:20px"><p><strong>${title}</strong></p></section></section>`;
+    const result=cleanArticle(row+'<p>正文</p>'+picture('diagram'));
+    assert.equal(result.stats.removedSmallDecorations,1);
+    assert.equal(result.stats.images,1);
+    assert.equal(parse(result.html).body.textContent,title+'正文');
+    assert.equal(findRasterTargets(parse(result.html)).length,0);
+    for(const variant of [row.replace('translateX','rotate'),row.replace('justify-content:center','justify-content:start'),row.replace('data-lazy-bgimg','aria-label="实验图" data-lazy-bgimg'),row+'<p style="font-size:12px;color:gray">图示</p>']){
+      assert.equal(cleanArticle(variant).stats.backgrounds,1);
+    }
+  }
+});
+
+test('dark syntax themes do not rasterize actual code blocks',()=>{
+  for(const [ink,paper,source] of [['#abb2bf','#282c34','a := b'],['#ffffff','#113344','x = y']]){
+    const html=cleanArticle(`<pre><code style="color:${ink};background-color:${paper}"><span>${source}</span><br><span>  next line</span></code></pre>`).html;
+    const document=parse(html);
+    assert.equal(findRasterTargets(document).length,0);
+    const native=toOpus(html,{document});
+    assert.deepEqual(native.blockingIssues,[]);
+    assert.deepEqual(native.content.paragraphs,[{para_type:8,code:{lang:'',content:source+'\n  next line'}}]);
+  }
+});
 const poster=(count,title='A different subject',color='#362866')=>`<header style="display:grid;grid-template-columns:100%">${Array.from({length:count},(_,i)=>`<section style="grid-area:1/1"><div style="pointer-events:none;line-height:0">${picture('random-'+i)}</div></section>`).join('')}<section style="grid-area:1/1;font-size:32px;color:${color}"><strong>${title}</strong></section></header>`;
 const frame=(width,title,chapter=false)=>`<section style="display:flex;justify-content:center"><div><div style="width:${width}px">${picture('left')}</div></div><div style="font-size:20px">${chapter?'<p><b>CHAPTER 7</b></p>':''}<p><strong>${title}</strong></p></div>${chapter?'':`<div><div style="transform:scaleX(-1);width:${width}px">${picture('right')}</div></div>`}</section>`;
 
