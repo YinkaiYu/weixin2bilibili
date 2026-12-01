@@ -70,7 +70,7 @@ async function importArticle({sourceUrl='',html='',localFiles:files=[],onImageSi
   let cache=(await chrome.storage.local.get(cacheKey))[cacheKey]||{};
   const migrated=await migrateImages(cleaned.html,{coverUrl:article.coverUrl,client,cache,cacheKey:account.userId,localFiles,savedPaths,generatedImages:prepared.generatedImages,dividerSources:new Set(article.dividerSources),onImageSizeRejected,fetchImpl:bridgeFetch,onCache:async value=>{
     cache=value;const entries=Object.entries(cache);if(entries.length>1500)cache=Object.fromEntries(entries.slice(-1500));await chrome.storage.local.set({[cacheKey]:cache});
-  },onProgress:p=>onProgress(p.state==='error'?p.message:p.state==='retrying'?`正在补充图片边距 ${p.index+1}/${p.total}…`:`正在转存图片 ${p.index+1}/${p.total}${p.state==='done'?' · 完成':''}`)});
+  },onProgress:p=>onProgress(p.state==='error'?p.message:p.state==='retrying'?`正在补充图片边距 ${p.index+1}/${p.total}…`:p.state==='reuploading'?`原动图缓存失效，正在重新转存 ${p.index+1}/${p.total}…`:`正在转存图片 ${p.index+1}/${p.total}${p.state==='done'?' · 完成':''}`)});
   const native=toOpus(migrated.html,{images:migrated.images,sourceLinkValidation});
   if(native.blockingIssues.length)throw new Error(native.blockingIssues.join('\n'));
   onProgress('正在保存并核对草稿…');

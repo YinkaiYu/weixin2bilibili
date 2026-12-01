@@ -94,8 +94,14 @@ export async function downloadImage(url,{fetchImpl=fetch,localFiles=new Map(),sa
 export async function verifyAnimation(uploadedUrl,source,{fetchImpl=fetch}={}){
   if(!source.animated)return;
   if(!biliImageUrl(uploadedUrl))throw new Error('动图校验地址不是 B站图片地址，已停止。');
-  const response=await fetchImpl(uploadedUrl,{credentials:'omit',signal:AbortSignal.timeout(45000)});
-  if(!response.ok)throw new Error('无法检查上传后动图，暂不保存草稿。');
+  let response;
+  try{
+    response=await fetchImpl(uploadedUrl,{credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(45000)});
+    if(!response.ok)throw Object.assign(new Error(`HTTP ${response.status}`),{httpStatus:response.status});
+  }catch(cause){
+    const message=cause.httpStatus?`B站动图地址读取失败（HTTP ${cause.httpStatus}），无法核验动画。`:`B站动图读取失败，无法核验动画：${cause.message}`;
+    throw Object.assign(new Error(message,{cause}),{httpStatus:cause.httpStatus});
+  }
   const actual=sniffImage(new Uint8Array(await response.arrayBuffer()));
   if(!actual.animated||actual.mime!==source.mime||actual.frames!==source.frames)throw new Error(`动图上传后格式或帧数发生变化（${source.frames} → ${actual.frames}），暂不保存草稿。`);
   if(source.mime==='image/gif'&&JSON.stringify(actual.delays)!==JSON.stringify(source.delays))throw new Error('动图上传后播放时序发生变化，暂不保存草稿。');
@@ -126,6 +132,19 @@ export async function migrateImages(html,{coverUrl='',client,cache={},cacheKey='
       // under a separate key. Only byte-preserving cache entries are reused.
       let key=cacheKey+':'+original.hash,uploaded=cache[key],sent=original;
       if(uploaded&&(!biliImageUrl(uploaded.url)||uploaded.padding))uploaded=null;
+      let replacedExpiredAnimation=false;
+      if(uploaded&&original.animated){
+        stage='verify';
+        try{await verifyAnimation(uploaded.url,original,{fetchImpl});}
+        catch(error){
+          // The source has already been downloaded intact. A missing cached
+          // CDN object is not a source failure; upload those same bytes once.
+          if(![404,410].includes(error.httpStatus))throw error;
+          delete cache[key];await onCache(cache);uploaded=null;
+          replacedExpiredAnimation=true;
+          onProgress({index,total:sources.length,source:src,state:'reuploading'});
+        }
+      }
       if(!uploaded){
         stage='upload';
         const upload=asset=>client.uploadImage(asset.blob,{filename:asset.hash.slice(0,16)+'.'+asset.extension});
@@ -173,7 +192,8 @@ export async function migrateImages(html,{coverUrl='',client,cache={},cacheKey='
         if(!uploaded.animationVerified)await verifyAnimation(uploaded.url,original,{fetchImpl});
         uploaded={...uploaded,width:uploaded.width||sent.width,height:uploaded.height||sent.height,size:uploaded.size??sent.size/1024,bytes:sent.size,mime:sent.mime,frames:sent.frames,animated:sent.animated};
         cache[key]=uploaded;await onCache(cache);
-      }else if(original.animated){stage='verify';await verifyAnimation(uploaded.url,original,{fetchImpl});}
+        if(replacedExpiredAnimation)notices.push({severity:'info',message:`第 ${index+1} 张动图的 B站缓存地址已失效，已使用原始动图重新转存并核验。`});
+      }
       replacements.set(src,uploaded.url);images.set(uploaded.url,uploaded);
       onProgress({index,total:sources.length,source:src,state:'done',animated:original.animated,frames:original.frames});
     }catch(error){
@@ -186,7 +206,7 @@ export async function migrateImages(html,{coverUrl='',client,cache={},cacheKey='
       try{const url=new URL(src);source=url.protocol==='data:'?'embedded':url.origin+url.pathname;}catch{/* No unparsed source is logged. */}
       // Local diagnostics only: never include query tokens, fragments, image bytes,
       // authentication state or the full source article in console output.
-      failure.imageDiagnostic={index:index+1,total:sources.length,stage,source,code:error.code,...(capture?{raster:{index:capture.index,reason:capture.reason}}:{}),...(attemptedSize?{attemptedSize}:{}),
+      failure.imageDiagnostic={index:index+1,total:sources.length,stage,source,code:error.code,httpStatus:error.httpStatus,...(capture?{raster:{index:capture.index,reason:capture.reason}}:{}),...(attemptedSize?{attemptedSize}:{}),
         ...(original?{mime:original.mime,width:original.width,height:original.height,bytes:original.size,sha256:original.hash,frames:original.frames}:{})};
       onProgress({index,total:sources.length,source:src,state:'error',message:failure.message});
       throw failure;

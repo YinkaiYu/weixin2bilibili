@@ -86,7 +86,7 @@ test('upload bridge preserves GIF bytes, MIME and filename without transferring 
 
 test('download bridge returns a Response and background uses credential-free known image hosts',async()=>{
   const network=[];
-  const app=fixture({fetchImpl:async(url,options)=>{network.push({url,options});return new Response(gif,{headers:{'Content-Type':'image/gif'}});}});
+  const app=fixture({fetchImpl:async(url,options)=>{network.push({url,options});return url===imageUrl?new Response('gone',{status:404}):new Response(gif,{headers:{'Content-Type':'image/gif'}});}});
   const response=await bridgeFetch('https://res.wx.qq.com/emoji.gif',{sendMessage:app.sendMessage});
   assert.equal(response.ok,true);assert.equal(response.url,'https://res.wx.qq.com/emoji.gif');
   assert.equal(response.headers.get('Content-Type'),'image/gif');
@@ -96,6 +96,8 @@ test('download bridge returns a Response and background uses credential-free kno
   await assert.rejects(bridgeFetch('https://evil.test/image.gif',{sendMessage:app.sendMessage}),/允许/);
   await assert.rejects(bridgeFetch(imageUrl,{method:'POST',sendMessage:app.sendMessage}),/仅支持读取/);
   assert.equal(network.length,1);
+  await assert.rejects(bridgeFetch(imageUrl,{sendMessage:app.sendMessage}),error=>error.httpStatus===404&&/404/.test(error.message));
+  assert.equal(network[1].options.cache,'no-store');assert.equal(network[1].options.credentials,'omit');
 });
 
 test('background rejects a redirect to an unapproved host even if source is allowed',async()=>{

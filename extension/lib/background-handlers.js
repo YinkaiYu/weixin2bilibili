@@ -1,6 +1,6 @@
 /** All privileged network work stays in the extension service worker. */
 import {createBilibiliClient,buildDraftPayload,verifyDraft,draftEditorUrl} from './bilibili.js';
-import {allowedImageUrl} from './media.js';
+import {allowedImageUrl,biliImageUrl} from './media.js';
 import {blobToBase64,base64ToBytes,MAX_BRIDGE_IMAGE_BYTES} from './bridge.js';
 
 const METHODS=new Set(['getLoginInfo','listCollections','validateSourceLinks','uploadImage','saveDraft']);
@@ -22,7 +22,7 @@ export function isTrustedNativeSender(sender,extensionId){
 
 function publicError(error){
   const result={message:String(error?.message||'插件后台操作失败。')};
-  for(const key of ['code','draftId','draftUrl','saveUncertain','retryAfterCheck'])if(error?.[key]!==undefined)result[key]=error[key];
+  for(const key of ['code','httpStatus','draftId','draftUrl','saveUncertain','retryAfterCheck'])if(error?.[key]!==undefined)result[key]=error[key];
   return result;
 }
 
@@ -35,8 +35,8 @@ export function createBackgroundHandler({client,fetchImpl=globalThis.fetch?.bind
   async function download(url){
     if(typeof url!=='string'||!allowedImageUrl(url))throw new Error('图片地址不在允许的来源列表中。');
     const target=url.startsWith('http://')?'https://'+url.slice(7):url;
-    const response=await fetchImpl(target,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(45000)});
-    if(!response.ok)throw new Error(`图片下载失败（${response.status}）。`);
+    const response=await fetchImpl(target,{credentials:'omit',referrerPolicy:'no-referrer',...(biliImageUrl(target)?{cache:'no-store'}:{}),signal:AbortSignal.timeout(45000)});
+    if(!response.ok)throw Object.assign(new Error(`图片下载失败（${response.status}）。`),{httpStatus:response.status});
     if(response.url&&!allowedImageUrl(response.url))throw new Error('图片跳转到了未授权的来源。');
     const declared=Number(response.headers.get('Content-Length'));
     if(Number.isFinite(declared)&&declared>MAX_BRIDGE_IMAGE_BYTES)throw new Error('图片超过插件当前 32MB 传输上限。');

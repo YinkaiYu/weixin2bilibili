@@ -215,6 +215,7 @@ test('uploads GIF bytes with .gif filename and checks returned animation', async
   assert.equal(uploaded.animationVerified, true);
   assert.equal(uploaded.animation.frames, 2);
   assert.equal(calls[1].init.credentials, 'omit', 'CDN requests never send account credentials');
+  assert.equal(calls[1].init.cache, 'no-store', 'new GIF verification must not reuse a stale CDN response');
 });
 
 test('rejects an upload whose returned GIF lost frames', async () => {
@@ -222,6 +223,10 @@ test('rejects an upload whose returned GIF lost frames', async () => {
     ? response({image_url: imageUrl.replace('.png', '.gif'), image_width: 1, image_height: 1, image_size: .1})
     : new Response(gif1)});
   await assert.rejects(client.uploadImage(new Blob([twoFrameGif()])), /帧数/);
+  const missingClient = createBilibiliClient({getCookie: async () => 'token', fetchImpl: async url => url.includes('/upload_bfs')
+    ? response({image_url: imageUrl.replace('.png', '.gif'), image_width: 1, image_height: 1, image_size: .1})
+    : new Response('gone', {status: 404})});
+  await assert.rejects(missingClient.uploadImage(new Blob([twoFrameGif()])), error => error.httpStatus === 404 && /已上传.*404/.test(error.message));
 });
 
 test('rejects an HTML error response masquerading as an image before upload', async () => {

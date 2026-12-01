@@ -37,7 +37,7 @@ async function request(message,{sendMessage=message=>chrome.runtime.sendMessage(
   if(!reply||typeof reply.ok!=='boolean')throw new Error('插件后台没有返回有效结果，请刷新 B站页面后重试。');
   if(!reply.ok){
     const error=new Error(reply.error?.message||'插件后台操作失败。');
-    for(const key of ['code','draftId','draftUrl','saveUncertain','retryAfterCheck'])if(reply.error?.[key]!==undefined)error[key]=reply.error[key];
+    for(const key of ['code','httpStatus','draftId','draftUrl','saveUncertain','retryAfterCheck'])if(reply.error?.[key]!==undefined)error[key]=reply.error[key];
     throw error;
   }
   return reply.data;

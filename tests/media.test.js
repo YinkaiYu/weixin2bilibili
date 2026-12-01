@@ -212,13 +212,42 @@ test('a failed image blocks the whole migration instead of deleting it',async()=
   assert.equal(uploads,1);assert.equal(progress.at(-1).state,'error');
 });
 
-test('cached animation gets checked again and changed timing blocks reuse',async()=>{
-  const original=await inspectBlob(blob(animatedGif(2)));
-  const cache={['account:'+original.hash]:{...asset(),animationVerified:true}};
-  await assert.rejects(migrateImages(`<img src="${sourceUrl}">`,{cache,cacheKey:'account',
-    fetchImpl:async url=>new Response(url===sourceUrl?animatedGif(2):animatedGif(3)),
-    client:{uploadImage:async()=>assert.fail('valid cache should not upload again')}
-  }),/时序/);
+test('cached animation is verified; missing CDN objects are replaced once without altering the original',async()=>{
+  const bytes=animatedGif(2),original=await inspectBlob(blob(bytes)),key='account:'+original.hash;
+  const html=`<img src="${sourceUrl}">`,newUrl='https://i0.hdslb.com/bfs/new_dyn/renewed.gif';
+  const makeCache=()=>({[key]:{...asset(),animationVerified:true},unrelated:{url:'keep'}});
+  for(const [status,bridgeError]of [[404,true],[410,false]]){
+    const cache=makeCache(),snapshots=[],requests=[];let uploads=0;
+    const result=await migrateImages(html,{cache,cacheKey:'account',onCache:value=>snapshots.push(structuredClone(value)),
+      fetchImpl:async(url,options)=>{
+        requests.push(url);
+        if(url===biliUrl){
+          assert.equal(options.cache,'no-store');
+          if(bridgeError)throw Object.assign(new Error('图片下载失败（404）。'),{httpStatus:404});
+          return new Response('gone',{status});
+        }
+        return new Response(bytes);
+      },client:{uploadImage:async file=>{uploads++;assert.deepEqual(new Uint8Array(await file.arrayBuffer()),bytes);return {...asset(),url:newUrl};}}
+    });
+    assert.equal(uploads,1);assert.deepEqual(requests,[sourceUrl,biliUrl,newUrl]);
+    assert.equal(snapshots[0][key],undefined,'remove the stale cache before re-upload');
+    assert.equal(snapshots.at(-1)[key].url,newUrl);assert.deepEqual(cache.unrelated,{url:'keep'});
+    assert.equal(new DOMParser().parseFromString(result.html,'text/html').images[0].src,newUrl);
+    assert.match(result.notices[0].message,/重新转存并核验/);
+  }
+  for(const [status,expected]of [[200,/时序/],[403,/HTTP 403/]]){
+    const cache=makeCache();
+    await assert.rejects(migrateImages(html,{cache,cacheKey:'account',
+      fetchImpl:async url=>url===sourceUrl?new Response(bytes):new Response(animatedGif(3),{status}),
+      client:{uploadImage:async()=>assert.fail('non-missing asset errors must not trigger re-upload')}
+    }),expected);
+  }
+  const cache=makeCache();let uploads=0;
+  await assert.rejects(migrateImages(html,{cache,cacheKey:'account',
+    fetchImpl:async url=>url===sourceUrl?new Response(bytes):new Response('gone',{status:404}),
+    client:{uploadImage:async()=>{uploads++;return {...asset(),url:newUrl};}}
+  }),error=>error.imageDiagnostic.stage==='verify'&&error.imageDiagnostic.httpStatus===404);
+  assert.equal(uploads,1,'persistent CDN failure cannot cause endless uploads');assert.equal(cache[key],undefined);
 });
 
 test('upload response outside B站 CDN is never inserted into the document',async()=>{

@@ -18,10 +18,10 @@ export const BILIBILI_ENDPOINTS = Object.freeze({
 });
 
 export class BilibiliError extends Error {
-  constructor(message, {code, operation, draftId, draftUrl, saveUncertain, cause} = {}) {
+  constructor(message, {code, operation, draftId, draftUrl, saveUncertain, cause, httpStatus} = {}) {
     super(message, cause ? {cause} : undefined);
     this.name = 'BilibiliError';
-    Object.assign(this, {code, operation, draftId, draftUrl, saveUncertain});
+    Object.assign(this, {code, operation, draftId, draftUrl, saveUncertain, httpStatus});
   }
 }
 
@@ -403,10 +403,13 @@ export function createBilibiliClient({fetchImpl = globalThis.fetch?.bind(globalT
     if (sourceGif && verifyAnimation) {
       let returned;
       try {
-        const response = await fetchImpl(result.url, {credentials: 'omit', signal: signal || AbortSignal.timeout(timeoutMs)});
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const response = await fetchImpl(result.url, {credentials: 'omit', cache: 'no-store', signal: signal || AbortSignal.timeout(timeoutMs)});
+        if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), {httpStatus: response.status});
         returned = inspectGif(await response.arrayBuffer());
-      } catch (cause) { throw new BilibiliError('动图已上传，但无法验证 B 站返回文件仍是完整 GIF；已停止保存。', {cause}); }
+      } catch (cause) {
+        const status = cause.httpStatus ? `（HTTP ${cause.httpStatus}）` : '';
+        throw new BilibiliError(`动图已上传，但无法验证 B 站返回文件仍是完整 GIF${status}；已停止保存。`, {cause, httpStatus: cause.httpStatus});
+      }
       if (JSON.stringify(sourceGif) !== JSON.stringify(returned)) throw new BilibiliError('B 站返回的 GIF 帧数或播放时长发生变化，已停止保存，避免动图变成静图。');
       result.animationVerified = true;
     }
