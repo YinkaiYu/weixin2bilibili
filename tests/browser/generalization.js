@@ -117,35 +117,22 @@ document.querySelector('#run').onclick=async()=>{
     assert(fallback.html.includes('独立正文'),'其他正文必须保持文字');
     const fallbackPreview=document.createElement('div');fallbackPreview.className='example';fallbackPreview.innerHTML=fallback.html;examples.append(fallbackPreview);
     results.push('通过：行内重点完整底色保留，其他正文保持可编辑');
-    // Simulate a real size rejection using the actual locally rendered PNG.
-    // The original bytes and both pixel placement and upload metadata matter.
+    // A failed generated PNG remains a visible conversion problem.
     const screenshot=parse(fallback.html).images[0].src;
     const original=await inspectBlob(await (await fetch(screenshot)).blob());
     assert(fallback.generatedImages.has(screenshot),'only locally rendered PNGs carry trusted provenance');
     const attempts=[];
-    const migrated=await migrateImages(cleanArticle(fallback.html).html,{
+    let rejected;
+    try{await migrateImages(cleanArticle(fallback.html).html,{
       generatedImages:fallback.generatedImages,client:{uploadImage:async blob=>{
         const info=await inspectBlob(blob);attempts.push(info);
-        if(attempts.length===1)throw Object.assign(new Error('模拟 B站尺寸错误'),{code:4125014});
-        return {url:'https://i0.hdslb.com/bfs/mock/padded.png',width:info.width,height:info.height,size:info.size/1024};
+        throw Object.assign(new Error('模拟 B站尺寸错误'),{code:4125014});
       }}
-    });
-    assert(attempts.length===2&&attempts[0].hash===original.hash,'first upload uses original screenshot bytes');
-    const padded=attempts[1];
-    assert(padded.width===original.width&&padded.height>original.height&&migrated.warnings.length===1,'retry adds only short-edge transparent padding and reports it');
-    async function canvasPixels(info){
-      const bitmap=await createImageBitmap(info.blob);
-      const canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;
-      const ctx=canvas.getContext('2d');ctx.drawImage(bitmap,0,0);bitmap.close();return ctx;
-    }
-    const before=await canvasPixels(original),after=await canvasPixels(padded);
-    const offsetY=Math.floor((padded.height-original.height)/2);
-    const originalPixels=before.getImageData(0,0,original.width,original.height).data;
-    const paddedPixels=after.getImageData(0,offsetY,original.width,original.height).data;
-    assert(originalPixels.every((byte,index)=>byte===paddedPixels[index]),'retry must preserve the full original pixel area');
-    assert(after.getImageData(0,0,1,1).data[3]===0,'new border is transparent');
-    assert(migrated.images.get('https://i0.hdslb.com/bfs/mock/padded.png').height===padded.height,'use actual uploaded dimensions');
-    results.push('通过：尺寸拒绝后透明补边重试，核对原像素、缓存和上传元数据');
+    });}catch(error){rejected=error;}
+    assert(attempts.length===1&&attempts[0].hash===original.hash,'upload preserves original screenshot bytes');
+    assert(rejected?.imageDiagnostic?.code===4125014&&rejected.imageDiagnostic.raster.index===1,'size rejection identifies the raster location');
+    assert(fallback.warnings.some(text=>text.includes('第 1 处局部转图')&&text.includes(`${original.width}×${original.height}`)),'accepted screenshots also have visible size and reason warnings');
+    results.push('通过：局部转图逐项提示，尺寸拒绝保留错误并定位截图');
     const marker=cleanArticle('<p><span style="background:linear-gradient(transparent 60%,var(--accent,#f4d58b) 40%)">未见过的高亮文字</span></p>');
     assert(marker.stats.adaptedGradientMarkers===1,'渐变变量fallback应解析为高亮色');
     const markerNative=toOpus(marker.html,{document});

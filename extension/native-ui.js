@@ -259,8 +259,11 @@
       const unchecked=recoveredUnverified?'已有草稿已保留，但核验未通过':result.verified===false?'草稿已保存，但核验未通过':'草稿已保存，核验结果未确认';
       let counts=showNotices(result);
       if(!verified&&!counts.error)counts=showNotices(currentNotices,[{severity:'error',message:unchecked}]);
-      showStatus(!verified?unchecked:counts.error?'草稿已保存，但有错误待处理':counts.warning?'草稿已保存，请核对警告':'草稿已保存',!verified||counts.error?'error':counts.warning?'warning':'success');
-      if (verified && !counts.error) {
+      const reviewRaster=verified&&!counts.error&&Number.isInteger(result.rasterized)&&result.rasterized>0;
+      const reviewStatus=reviewRaster?`草稿已保存，请核对 ${result.rasterized} 处局部转图`:'草稿已保存，请核对警告';
+      if(reviewRaster)notices.open=true;
+      showStatus(!verified?unchecked:counts.error?'草稿已保存，但有错误待处理':reviewRaster||counts.warning?reviewStatus:'草稿已保存',!verified||counts.error?'error':reviewRaster||counts.warning?'warning':'success');
+      if (verified && !counts.error && !reviewRaster) {
         try { await openDraft(); }
         catch (error) { recordFailure(error);showStatus(`草稿已保存。${error.message || '请点击打开草稿。'}`, 'error'); }
       }

@@ -264,6 +264,21 @@ test('renders legacy warnings as text in a collapsed warning group', async () =>
   } finally { ui.close(); }
 });
 
+test('makes generated screenshots visible before opening an otherwise verified draft',async()=>{
+  const warnings=['第 1 处局部转图：背景排版（1360×112，PNG），请核对是否需要保留此截图。','第 2 处局部转图：行内图文（1360×240，PNG），请核对是否需要保留此截图。'];
+  const ui=setup({runImport:async()=>({draftUrl:DRAFT,verified:true,rasterized:2,warnings})});
+  try{
+    ui.enterUrl();ui.submit();await tick();
+    assert.equal(ui.$('.status').textContent,'草稿已保存，请核对 2 处局部转图');
+    assert.equal(ui.$('.notices').open,true);
+    assert.deepEqual([...ui.$('[data-severity="warning"]').querySelectorAll('li')].map(item=>item.textContent),warnings);
+    assert.equal(ui.messages.length,0,'review before the browser leaves the result panel');
+    assert.equal(ui.$('.open').hidden,false);
+    ui.$('.open').click();await tick();
+    assert.equal(ui.messages[0].type,'OPEN_SAVED_DRAFT');
+  }finally{ui.close();}
+});
+
 test('keeps ordinary information separate from warnings and errors',async()=>{
   const ui=setup({runImport:async()=>({draftUrl:DRAFT,verified:true,notices:[{severity:'info',message:'上下标已转换为原生公式'}]})});
   try{
