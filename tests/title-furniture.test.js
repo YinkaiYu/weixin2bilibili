@@ -280,6 +280,45 @@ test('faint repeating article textures do not capture entire articles or their i
   for(const source of [texture(.5),texture(.03,240),texture(.03).replace('background-repeat:repeat','background-repeat:no-repeat')]){
     assert.equal(cleanArticle(source).stats.removedDecorativeBackgrounds,0,'nontexture backgrounds remain');
   }
+  // The same paper can be split around a short caption or continuation. A
+  // leading decorative quote should not fail the article's contrast test.
+  for(const [alpha,size,color,mark] of [[.025,18,'#eeddfa','❝'],[.04,36,'#d7e9f4','“']]){
+    const paper=contents=>texture(alpha,size).replace(/<p>第一段[\s\S]*<\/section>$/,contents+'</section>');
+    const quote=`<blockquote style="font-size:16px"><span style="display:block;font-size:28px;font-weight:bold;color:${color}">${mark}</span><p>这是一段有实际内容的独立引用文字。</p></blockquote>`;
+    const short=paper(`<span><img src="https://mmbiz.qpic.cn/other-chart.png" style="display:block"><span style="color:#888;font-size:13px">测量结果图</span></span>`);
+    const long=paper(`<p>前文</p>${quote}<p>后文</p><p><span data-formula="y^2"></span></p>`);
+    const continuation=paper('<p>图后解释</p>');
+    const result=cleanArticle(short+long+continuation),doc=parse(result.html);
+    assert.equal(result.stats.removedDecorativeBackgrounds,3);
+    assert.equal(result.stats.removedQuoteOrnaments,1);
+    assert.equal(result.stats.images,1);assert.equal(result.stats.formulas,1);
+    assert.equal(findRasterTargets(doc).length,0);
+    assert.ok(doc.body.textContent.includes('这是一段有实际内容的独立引用文字。'));
+    assert.equal(cleanArticle(short).stats.removedDecorativeBackgrounds,0,'unshared short background stays');
+    assert.equal(cleanArticle(long+short.replace('<section style=','<section role="img" style=')).stats.removedDecorativeBackgrounds,1,'semantic graphic stays');
+    const genuine=quote.replace(mark,mark+'内容');
+    assert.equal(cleanArticle(genuine).stats.removedQuoteOrnaments,0);
+  }
+});
+
+test('simple headered tables become editable labelled fields while complex or semantic grids stay intact',()=>{
+  for(const [headers,values,color,latex] of [[['材料','关系式'],['合金','解释'],'#7654ab','a^2'],[['Sample','Value'],['Reference','Units'],'#235c8e','v=at']]){
+    const table=`<table><thead><tr>${headers.map(name=>`<th><section>${name}</section></th>`).join('')}</tr></thead><tbody><tr><td><strong style="color:${color}">${values[0]}</strong></td><td><section data-formula="${latex}"><svg viewBox="0 0 10 10"><path d="M1 1 L9 9"/></svg></section><section>${values[1]}</section></td></tr><tr><td>Second row</td><td>Other value</td></tr></tbody></table>`;
+    const result=cleanArticle('<p>Before</p>'+table+'<p>After</p>'),doc=parse(result.html);
+    assert.equal(result.stats.flattenedTables,1);assert.equal(doc.querySelector('table'),null);
+    assert.equal(findRasterTargets(doc).length,0);assert.equal(doc.querySelector('[data-formula]').getAttribute('data-formula'),latex);
+    const native=toOpus(result.html,{document:doc});assert.deepEqual(native.blockingIssues,[]);
+    const text=native.content.paragraphs.filter(p=>p.text).map(p=>p.text.nodes.map(n=>n.word?.words||n.formula?.latex_content||'').join(''));
+    assert.equal(text[0],'Before');assert.equal(text.at(-1),'After');
+    assert.ok(text.includes(`${headers[0]}：${values[0]}`));assert.ok(text.includes(`${headers[0]}：Second row`));
+    assert.ok(text.some(s=>s.includes(headers[1]+'：')&&s.includes(latex)&&s.includes(values[1])));
+    assert.ok(text.includes(`${headers[1]}：Other value`));
+    assert.ok(native.content.paragraphs.flatMap(p=>p.text?.nodes||[]).some(n=>n.word?.words===values[0]&&n.word.color===color&&n.word.style.bold));
+    assert.equal(native.stats.formulas,1);assert.equal(cleanArticle(result.html).html,result.html);
+    for(const variant of [table.replace('<td>Second row','<td colspan="2">Second row'),table.replace('<td>Other value','<td style="background-color:#aabbcc">Other value'),table.replace('Other value','<img src="https://mmbiz.qpic.cn/value.png">'),table.replace('<table>','<table role="img">')]){
+      assert.equal(cleanArticle(variant).stats.flattenedTables,0,'not a simple unambiguous table');
+    }
+  }
 });
 
 test('live reservation widgets are promotional, ordinary videos remain blocked with their location',()=>{

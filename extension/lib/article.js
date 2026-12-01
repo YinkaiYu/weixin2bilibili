@@ -260,7 +260,7 @@ function gradientMarkerColor(value,element) {
 }
 
 function normalizeGradientBackgrounds(body) {
-  const counts={decorative:0,markers:0,raster:0,unsupported:0};
+  const counts={decorative:0,markers:0,raster:0,unsupported:0},gradients=[];
   for(const element of body.querySelectorAll('*')) {
     element.removeAttribute('data-sync-gradient');
     if(!element.style) continue;
@@ -280,7 +280,20 @@ function normalizeGradientBackgrounds(body) {
     if(!/gradient\(/i.test(gradient) || /var\s*\(/i.test(gradient)) {
       element.setAttribute('data-sync-unsupported','CSS 渐变背景（变量无法安全解析）');counts.unsupported++;continue;
     }
-    if(decorativeBackgroundKind(element)==='background' || faintArticleTexture(element,gradient)) {
+    gradients.push({element,gradient});
+  }
+  // A page-level texture is often repeated on separate sections, including a
+  // short figure/caption or a one-paragraph continuation. Establish the shared
+  // paper before removing any CSS so section order cannot change the decision.
+  const paperByParent=new Map();
+  const paperKey=(element,gradient)=>JSON.stringify([gradient,element.style.backgroundSize,element.style.backgroundRepeat]);
+  for(const {element,gradient} of gradients)if(faintArticleTexture(element,gradient)){
+    const keys=paperByParent.get(element.parentElement)||new Set();
+    keys.add(paperKey(element,gradient));paperByParent.set(element.parentElement,keys);
+  }
+  for(const {element,gradient} of gradients){
+    const sharedPaper=paperByParent.get(element.parentElement)?.has(paperKey(element,gradient));
+    if(decorativeBackgroundKind(element)==='background' || faintArticleTexture(element,gradient,sharedPaper)) {
       clearDecorativeBackground(element);counts.decorative++;continue;
     }
     const marker=gradientMarkerColor(gradient,element);
@@ -309,7 +322,7 @@ function normalizeGradientBackgrounds(body) {
 
 // Low-opacity repeating paper/grid textures behind an article are page furniture,
 // not a reason to rasterize all paragraphs, photographs and formula sources.
-function faintArticleTexture(element,gradient) {
+function faintArticleTexture(element,gradient,sharedPaper=false) {
   if(!['section','div','article','main'].includes(element.localName) ||
     element.closest('figure,figcaption,table,pre,code') || ['role','aria-label','title'].some(key=>element.hasAttribute(key)))return false;
   // A navigation-only wrapper can use the same paper texture as the article.
@@ -317,7 +330,8 @@ function faintArticleTexture(element,gradient) {
   const child=element.firstElementChild;
   const navigationOnly=element.childElementCount===1 && child.localName==='pre' &&
     normalizedText(element.textContent)===normalizedText(child.textContent) && questionNavigationLines(child);
-  if(!navigationOnly && element.querySelectorAll('p').length<3)return false;
+  const continuation=sharedPaper && (normalizedText(element.textContent)||element.querySelector('img,[data-formula],[data-latex]'));
+  if(!navigationOnly && !continuation && element.querySelectorAll('p').length<3)return false;
   const sizes=cssArguments(element.style.backgroundSize),repeats=cssArguments(element.style.backgroundRepeat),layers=cssArguments(gradient);
   if(!sizes?.length||!repeats?.length||!layers?.length)return false;
   let opacity=0;
@@ -337,6 +351,88 @@ function faintArticleTexture(element,gradient) {
     opacity+=Math.max(...colors.map(color=>color[3]));
   }
   return opacity<=0.1 && textReadableWithoutImage(element,null,2);
+}
+
+function removeQuoteOrnaments(body){
+  let removed=0;
+  for(const quote of body.querySelectorAll('blockquote')){
+    const first=[...quote.childNodes].find(node=>normalizedText(node.textContent)||node.nodeType===1&&node.querySelector(DECORATION_CONTENT));
+    if(first?.nodeType!==1||! /^[❝❛“‘]$/u.test(normalizedText(first.textContent)) ||
+      !['block','flex'].includes(first.style.display)&&!['p','div','section'].includes(first.localName)||
+      first.matches(DECORATION_CONTENT)||first.querySelector(DECORATION_CONTENT)||
+      [first,...first.querySelectorAll('*')].some(node=>['role','title','aria-label','aria-labelledby','aria-describedby'].some(name=>node.hasAttribute(name))))continue;
+    const bodyText=normalizedText(quote.textContent).slice(1);
+    const {size,weight}=captionTextStyle(first),bodySize=captionTextStyle(quote).size;
+    if(bodyText.length<8||size<1.5*bodySize||size<24||!(weight==='bold'||Number(weight)>=600))continue;
+    first.remove();removed++;
+  }
+  return removed;
+}
+
+// B站 has no verified native table node. A rectangular, headered text table
+// can retain its relationships as editable, labelled fields grouped by row.
+// Merged cells, grids with images, and color-coded cell backgrounds stay tables.
+function flattenSimpleTables(body){
+  let converted=0;
+  const document=body.ownerDocument;
+  const flow=new Set(['P','SECTION','DIV']);
+  const textTags=new Set(['TABLE','THEAD','TBODY','TR','TH','TD','P','SECTION','DIV','SPAN','STRONG','B','EM','I','U','S','STRIKE','DEL','BR','SUP','SUB']);
+  const textStyles=['color','font-size','font-family','font-style','font-weight','text-decoration','text-decoration-line','letter-spacing','line-height','vertical-align','background-color'];
+  const copyStyles=(target,...sources)=>{
+    for(const source of sources)for(const property of textStyles){
+      const value=source?.style.getPropertyValue(property);
+      if(value)target.style.setProperty(property,value);
+    }
+  };
+  const content=node=>normalizedText(node.textContent)||node.nodeType===1&&(node.matches(FORMULA_SELECTOR)||node.querySelector(FORMULA_SELECTOR));
+  const appendInline=(target,nodes)=>{
+    let afterBlock=false;
+    for(const node of nodes){
+      if(node.nodeType===3){
+        if(afterBlock&&normalizedText(node.textContent)){target.append(document.createElement('br'));afterBlock=false;}
+        target.append(node.cloneNode());continue;
+      }
+      if(node.nodeType!==1)continue;
+      const block=flow.has(node.tagName)&&!node.matches(FORMULA_SELECTOR);
+      if((afterBlock||block)&&content(node)&&[...target.childNodes].some(content)&&target.lastElementChild?.tagName!=='BR')target.append(document.createElement('br'));
+      const inline=flow.has(node.tagName)?document.createElement('span'):node.cloneNode(false);
+      if(flow.has(node.tagName)){
+        copyStyles(inline,node);
+        for(const name of ['data-formula','data-latex','dir','lang','title'])if(node.hasAttribute(name))inline.setAttribute(name,node.getAttribute(name));
+      }
+      if(node.matches(FORMULA_SELECTOR))inline.append(...[...node.childNodes].map(child=>child.cloneNode(true)));
+      else appendInline(inline,node.childNodes);
+      target.append(inline);afterBlock=block&&Boolean(content(node));
+    }
+  };
+  for(const table of body.querySelectorAll('table')){
+    if(!body.contains(table)||table.closest('figure,figcaption,pre,code,blockquote,[data-sync-gradient],[data-sync-background-url],[data-sync-composite-layout],[data-sync-unsupported]')||table.querySelector('table,caption,tfoot,[data-sync-gradient],[data-sync-background-url],[data-sync-composite-layout],[data-sync-unsupported]'))continue;
+    const rows=[...table.rows],header=rows[0],columns=header?.cells.length;
+    if(rows.length<2||columns<2||!table.tHead||table.tHead.rows.length!==1||header.parentElement!==table.tHead||[...header.cells].some(cell=>cell.tagName!=='TH'||cell.querySelector(FORMULA_SELECTOR)))continue;
+    const names=[...header.cells].map(cell=>normalizedText(cell.textContent));
+    if(names.some(name=>!name)||new Set(names).size!==columns)continue;
+    if(rows.some((row,index)=>row.cells.length!==columns||[...row.cells].some(cell=>cell.rowSpan!==1||cell.colSpan!==1||cell.matches(FORMULA_SELECTOR)||!content(cell)||index>0&&cell.tagName!=='TD')))continue;
+    const layout=[table,...table.querySelectorAll('thead,tbody,tr,th,td')];
+    const painted=node=>{
+      const value=node.style.backgroundColor,solid=cssColor(value);
+      return value&&!['initial','unset','inherit'].includes(value)&&(!solid||solid[3]>0&&solid.slice(0,3).some(channel=>channel!==255));
+    };
+    if(layout.some(node=>node.hasAttribute('role')||node.hasAttribute('aria-label')||node.hasAttribute('title')||hasBackgroundImage(node.style)||painted(node)))continue;
+    if([...table.querySelectorAll('*')].some(node=>!node.closest(FORMULA_SELECTOR)&&!textTags.has(node.tagName)))continue;
+    const group=document.createElement('section');copyStyles(group,table);
+    for(const row of rows.slice(1)){
+      if(group.childNodes.length)group.append(document.createElement('hr'));
+      for(const [index,cell] of [...row.cells].entries()){
+        const field=document.createElement('p'),label=document.createElement('strong'),value=document.createElement('span');
+        const column=header.cells[index];copyStyles(label,table.tHead,header,column);label.style.removeProperty('background-color');label.style.fontWeight='bold';
+        appendInline(label,column.childNodes);label.append(document.createTextNode('：'));
+        copyStyles(value,row.parentElement,row,cell);value.style.removeProperty('background-color');appendInline(value,cell.childNodes);
+        field.append(label,value);group.append(field);
+      }
+    }
+    table.replaceWith(group);converted++;
+  }
+  return converted;
 }
 
 function framedTextCard(element) {
@@ -1209,6 +1305,7 @@ export function cleanArticle(html, options = {}) {
   }
   stats.trimmedTail=trimTail(body)?1:0;
   stats.wechatVideoPreviews=replaceWeChatVideoPlayers(body,options.sourceUrl);
+  stats.removedQuoteOrnaments=removeQuoteOrnaments(body);
   const gradients=normalizeGradientBackgrounds(body);
   stats.removedDecorativeBackgrounds+=gradients.decorative;
   stats.adaptedGradientMarkers=gradients.markers;
@@ -1242,6 +1339,7 @@ export function cleanArticle(html, options = {}) {
   if(stats.removedStanceStatements) warnings.push('已清除独立的立场声明，保留作者、编辑和参考资料。');
   if(stats.removedOpeningLeads) warnings.push('已清除开头的微信互动赠书引导。');
   if(stats.removedComponentHints) warnings.push('已清除微信组件的滑动提示。');
+  if(stats.removedQuoteOrnaments) warnings.push(`已清除 ${stats.removedQuoteOrnaments} 处独立引号装饰，保留引用正文。`);
   if(stats.removedLiveNotices) warnings.push('已清除视频号直播预约卡片。');
   if(stats.wechatVideoPreviews) warnings.push(`已保留 ${stats.wechatVideoPreviews} 个微信视频的位置和可用封面。可到微信原文观看，或在 B站草稿中补上视频。`);
   if (stats.trimmedTail) warnings.push('已删除回顾、福利互动或投票等尾部栏目及其后面的内容。');
@@ -1336,6 +1434,8 @@ export function cleanArticle(html, options = {}) {
     }
   }
 
+  stats.flattenedTables=flattenSimpleTables(body);
+  if(stats.flattenedTables) warnings.push(`已将 ${stats.flattenedTables} 张简单表格整理成按行分组的可编辑文字，保留列名、数据和公式。`);
   const walker = document.createTreeWalker(body, 4 /* SHOW_TEXT */);
   const textNodes = [];
   while (walker.nextNode()) textNodes.push(walker.currentNode);

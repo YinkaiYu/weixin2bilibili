@@ -277,7 +277,7 @@ export async function prepareForNative(html, {
   for (let index=0; index<targets.length; index++) {
     const source = targets[index];
     let wrapper;
-    const reason = source.matches('[data-sync-composite-layout]') ? '叠层图文' : source.matches('[data-sync-background-url]') || source.querySelector('[data-sync-background-url]') ? '背景排版' : source.querySelector('img') ? '行内图文' : '文字底色或复杂图形';
+    const reason = source.matches('[data-sync-composite-layout]') ? '叠层图文' : source.matches('table') ? '复杂表格' : source.matches('[data-sync-background-url],[data-sync-gradient]') || source.querySelector('[data-sync-background-url],[data-sync-gradient]') ? '背景排版' : source.querySelector('img') ? '行内图文' : '文字底色或复杂图形';
     onProgress({index,total:targets.length,state:'rendering',reason});
     try {
       assertSafeTree(source);

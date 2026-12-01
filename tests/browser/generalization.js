@@ -51,6 +51,11 @@ document.querySelector('#run').onclick=async()=>{
       const preparedPaper=await prepareForNative(paper.html);
       assert(paper.stats.removedDecorativeBackgrounds===1&&preparedPaper.rasterized===0,'纸纹不能使整篇正文转图');
       assert(parse(preparedPaper.html).images.length===1&&parse(preparedPaper.html).querySelector('[data-formula="x^2"]'),'内容图片和公式完整保留');
+      const section=inside=>`<section style="background:${background}">${inside}</section>`;
+      const split=cleanArticle(section(`<span><img src="${blue}" style="display:block"><span style="font-size:13px;color:#888">测量图片的说明</span></span>`)+
+        section('<p>正文第一段</p><blockquote><span style="display:block;font-size:28px;font-weight:bold;color:#eeddfa">❝</span><p>这是一段有实际内容的独立引用文字。</p></blockquote><p>正文最后一段</p>')+section('<p>后续解释</p>'));
+      assert(split.stats.removedDecorativeBackgrounds===3&&split.stats.removedQuoteOrnaments===1,'重复纸纹和独立引用装饰不应使短段或图片截图');
+      assert(parse(split.html).images.length===1&&(await prepareForNative(split.html)).rasterized===0,'短图片段保持原生');
       const navigation='<pre><code>问答导航<br>Q1 第一条新问题<br>Q2 第二条新问题</code></pre>';
       const directory=cleanArticle(`<section style="background:${background}">${navigation}</section>`);
       const preparedDirectory=await prepareForNative(directory.html);
@@ -60,6 +65,9 @@ document.querySelector('#run').onclick=async()=>{
       const code=cleanArticle(`<section style="background:${background}">${navigation.replace('问答导航','示例代码')}</section>`);
       assert(code.stats.removedDecorativeBackgrounds===0,'普通代码块的背景继续保留');
     }
+    const table=cleanArticle('<table><thead><tr><th>样本</th><th>结果</th></tr></thead><tbody><tr><td><b style="color:#7450ac">A</b></td><td><section data-formula="x^2"><svg viewBox="0 0 10 10"><path d="M1 1 L9 9"/></svg></section><section>单位说明</section></td></tr><tr><td>B</td><td>另一组结果</td></tr></tbody></table>');
+    const nativeTable=toOpus(table.html,{document});
+    assert(table.stats.flattenedTables===1&&(await prepareForNative(table.html)).rasterized===0&&!nativeTable.blockingIssues.length&&nativeTable.stats.formulas===1,'简单表保留可编辑的数据和公式');
     results.push('通过：多层纸纹与默认背景尺寸保持正文原生');
     const gif='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
     const animatedHeader=cleanArticle(`<p><img src="${gif}" data-type="gif" data-w="700" data-ratio="0.2"></p><section style="display:grid"><section style="grid-area:1/1"><div style="pointer-events:none;line-height:0"><img src="${gif}" data-type="gif"></div></section><section style="grid-area:1/1;font-size:32px;color:#354f80"><strong>新的展示标题</strong></section></section><p>实验正文</p><p><img src="${gif}" data-type="gif" alt="实验过程"></p>`);
