@@ -68,9 +68,9 @@ async function importArticle({sourceUrl='',html='',localFiles:files=[]},onProgre
   }
   const cacheKey='uploadCache:'+account.userId;
   let cache=(await chrome.storage.local.get(cacheKey))[cacheKey]||{};
-  const migrated=await migrateImages(cleaned.html,{coverUrl:article.coverUrl,client,cache,cacheKey:account.userId,localFiles,savedPaths,fetchImpl:bridgeFetch,onCache:async value=>{
+  const migrated=await migrateImages(cleaned.html,{coverUrl:article.coverUrl,client,cache,cacheKey:account.userId,localFiles,savedPaths,generatedImages:prepared.generatedImages,fetchImpl:bridgeFetch,onCache:async value=>{
     cache=value;const entries=Object.entries(cache);if(entries.length>1500)cache=Object.fromEntries(entries.slice(-1500));await chrome.storage.local.set({[cacheKey]:cache});
-  },onProgress:p=>onProgress(p.state==='error'?p.message:`正在转存图片 ${p.index+1}/${p.total}${p.state==='done'?' · 完成':''}`)});
+  },onProgress:p=>onProgress(p.state==='error'?p.message:p.state==='retrying'?`正在调整局部截图尺寸 ${p.index+1}/${p.total}…`:`正在转存图片 ${p.index+1}/${p.total}${p.state==='done'?' · 完成':''}`)});
   const native=toOpus(migrated.html,{images:migrated.images,sourceLinkValidation});
   if(native.blockingIssues.length)throw new Error(native.blockingIssues.join('\n'));
   onProgress('正在保存并核对草稿…');
@@ -81,7 +81,7 @@ async function importArticle({sourceUrl='',html='',localFiles:files=[]},onProgre
     outcome.push({severity:'error',message:result.verified===false?'草稿已保存，但核验未通过。':'草稿已保存，但尚未确认核验结果。'});
     outcome.push(...(result.verification?.issues||[]).map(message=>({severity:'warning',message})));
   }else await chrome.storage.local.remove(pendingKey);
-  const notices=classifyImportMessages(article.warnings,article.notices,prepared.warnings,prepared.notices,cleaned.warnings,cleaned.notices,native.warnings,native.notices,result.warnings,result.notices,outcome);
+  const notices=classifyImportMessages(article.warnings,article.notices,prepared.warnings,prepared.notices,cleaned.warnings,cleaned.notices,migrated.warnings,native.warnings,native.notices,result.warnings,result.notices,outcome);
   return {...result,...noticeFields(notices),title:article.title,cover:downloadableCover(article.title,migrated)};
 }
 

@@ -1,5 +1,5 @@
 /** Loss-aware, local-only rendering for the few blocks Bilibili cannot represent. */
-import {downloadImage} from './media.js';
+import {downloadImage,MAX_RASTER_PIXELS} from './media.js';
 import {analyzeNativeTextBackgrounds,getCompositePageBackground} from './opus.js';
 import {wechatEmote} from './emotes.js';
 
@@ -7,7 +7,6 @@ const BLOCK = new Set('P DIV SECTION ARTICLE MAIN HEADER FOOTER H1 H2 H3 H4 H5 H
 const WIDTH = 680;
 const SCALE = 2;
 const MAX_HEIGHT = 4096;
-const MAX_PIXELS = 12_000_000;
 const INHERITED = ['font-family','font-size','font-weight','font-style','color','text-align','line-height','letter-spacing','text-decoration','text-decoration-line'];
 
 function hasFormula(node) { return Boolean(node.closest?.('[data-formula],[data-latex]')); }
@@ -262,6 +261,8 @@ export async function prepareForNative(html, {
   const Parser = owner?.defaultView?.DOMParser || globalThis.DOMParser;
   if (!Parser) throw new Error('局部转换需要浏览器文档环境。');
   const doc = new Parser().parseFromString(String(html || ''),'text/html');
+  const authoredImages=new Set([...doc.images].map(image=>image.getAttribute('src')));
+  const generatedImages=new Set();
   const targets = findRasterTargets(doc);
   const warnings = [], blockingIssues = [];
   const downloads = new Map();
@@ -332,11 +333,12 @@ export async function prepareForNative(html, {
       const rect = wrapper.getBoundingClientRect();
       const height = Math.ceil(Math.max(rect.height,wrapper.scrollHeight));
       const width = Math.ceil(Math.max(rect.width,wrapper.scrollWidth));
-      if (!(height > 0) || height > MAX_HEIGHT || width > WIDTH+2 || width*height*SCALE*SCALE > MAX_PIXELS) throw new Error(`局部排版超出安全截图尺寸（${width}×${height}），请缩小或拆分该段。`);
+      if (!(height > 0) || height > MAX_HEIGHT || width > WIDTH+2 || width*height*SCALE*SCALE > MAX_RASTER_PIXELS) throw new Error(`局部排版超出安全截图尺寸（${width}×${height}），请缩小或拆分该段。`);
       const canvas = await renderImpl(wrapper, {backgroundColor:null,scale:SCALE,width:WIDTH,height,useCORS:false,allowTaint:false,logging:false,imageTimeout:15000,windowWidth:1024,windowHeight:Math.max(768,height),scrollX:0,scrollY:0});
       if (!canvas || canvas.width !== WIDTH*SCALE || canvas.height < height*SCALE-2 || canvas.height > MAX_HEIGHT*SCALE) throw new Error('局部图片输出尺寸异常，未替换原文。');
       const png = canvas.toDataURL('image/png');
       if (!/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(png) || png.length < 100) throw new Error('局部图片生成失败，未替换原文。');
+      if(!authoredImages.has(png))generatedImages.add(png);
       const paragraph = doc.createElement('p');
       const image = doc.createElement('img');
       image.src = png; image.alt = `${reason}（由原文局部保真转换）`;
@@ -353,5 +355,5 @@ export async function prepareForNative(html, {
     } finally { wrapper?.remove(); }
   }
   if (rasterized) warnings.push(`${rasterized} 处复杂排版已转为高清图片，其余正文保持原生。这些局部的文字在 B站需通过替换图片修改。`);
-  return {html:doc.body.innerHTML,warnings,blockingIssues,rasterized};
+  return {html:doc.body.innerHTML,warnings,blockingIssues,rasterized,generatedImages};
 }

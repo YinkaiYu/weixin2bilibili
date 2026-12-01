@@ -435,10 +435,70 @@ const isMiddleInlineBlock=node=>['inline-block','inline flow-root'].includes(nod
 const hasHorizontalMirror=node=>[node,...node.querySelectorAll('[style]')].some(el=>
   /^(?:rotateY\(\s*180deg\s*\)|scaleX\(\s*-1\s*\))$/i.test(el.style.transform));
 
+function outlineColor(shadow,size) {
+  const parts=cssArguments(shadow);
+  if(!parts?.length)return null;
+  const directions=new Set();
+  let color;
+  for(const part of parts){
+    // A text outline is composed of zero-blur shadows of the same color
+    // offset in all directions. A single ordinary drop shadow is insufficient.
+    const match=part.match(/^(rgba?\([^)]*\)|#[\da-f]{3,6}|[a-z]+)\s+(.+)$/i) ||
+      part.match(/^(.+?)\s+(rgba?\([^)]*\)|#[\da-f]{3,6}|[a-z]+)$/i);
+    if(!match)return null;
+    const prefix=cssColor(match[1]),ink=prefix||cssColor(match[2]);
+    if(!ink||ink[3]!==1||color&&ink.some((v,i)=>v!==color[i]))return null;
+    color=ink;
+    const offsets=(prefix?match[2]:match[1]).trim().split(/\s+/);
+    if(offsets.length<2||offsets.length>3||offsets.some(value=>!/^[-+]?(?:\d+(?:\.\d+)?|\.\d+)px$|^0$/.test(value)))return null;
+    const [x,y,blur=0]=offsets.map(parseFloat);
+    if(blur!==0||(!x&&!y)||Math.max(Math.abs(x),Math.abs(y))>size/4)return null;
+    directions.add(Math.sign(x)+','+Math.sign(y));
+  }
+  const corners=['-1,-1','-1,1','1,-1','1,1'],axes=['-1,0','1,0','0,-1','0,1'];
+  return [corners,axes].some(set=>set.every(direction=>directions.has(direction)))?color:null;
+}
+
+function outlinedTitlePlan(label,row) {
+  const runs=captionTextNodes(label);
+  if(!runs.length||normalizedText(label.textContent).length>80||label.querySelectorAll('p,h1,h2,h3,h4,h5,h6').length!==1)return null;
+  if([...label.querySelectorAll('*')].some(node=>node.hasAttribute('data-lazy-bgimg')||hasBackgroundImage(node.style)||cssColor(node.style.backgroundColor)?.[3]>0))return null;
+  let outline;
+  for(const run of runs){
+    const style=captionTextStyle(run),ink=cssColor(style.color);
+    if(!ink||ink[3]!==1||luminance(ink)<.5||!('bold'===style.weight||'bolder'===style.weight||Number(style.weight)>=600))return null;
+    let shadow='';
+    for(let node=run.parentElement;node&&node!==row;node=node.parentElement)if(node.style.textShadow){shadow=node.style.textShadow;break;}
+    const next=outlineColor(shadow,style.size);
+    if(!next||outline&&next.some((v,i)=>v!==outline[i]))return null;
+    outline=next;
+  }
+  // The native editor cannot draw an outline. Choose readable ink from the
+  // author's outline color, preserving its hue when darkening is necessary.
+  const ancestors=[];for(let node=row;node;node=node.parentElement)ancestors.unshift(node);
+  let paper=[255,255,255,1];
+  for(const node of ancestors){
+    if(node.hasAttribute('data-lazy-bgimg')||hasBackgroundImage(node.style))return null;
+    if(node.style.backgroundColor){
+      const paint=cssColor(node.style.backgroundColor);if(!paint)return null;
+      paper=blend(paint,paper);
+    }
+  }
+  for(let step=20;step>=0;step--){
+    const color=outline.slice(0,3).map(channel=>Math.round(channel*step/20));
+    const ink=luminance(color);
+    if(1.05/(ink+.05)>=4.5&&(Math.max(ink,luminance(paper))+.05)/(Math.min(ink,luminance(paper))+.05)>=4.5){
+      return {runs,color:'#'+color.map(channel=>channel.toString(16).padStart(2,'0')).join('')};
+    }
+  }
+  return null;
+}
+
 // Typography-only title furniture: classify the role of a whole component,
 // never a source URL, article phrase, image count, color or template dimension.
 function removeTitleFurniture(body,imageIndices) {
   const removed=[];
+  let outlinedHeadings=0, outlinedBackgrounds=0;
   const protectedMedia='svg,math,table,figure,figcaption,video,audio,iframe,sup,sub,'+FORMULA_SELECTOR;
   const contentImage=image=>image.matches(FORMULA_SELECTOR) || image.closest(protectedMedia) ||
     image.hasAttribute('data-sync-formula-image') || /latex|formula|equation|math/i.test(image.className||'') ||
@@ -453,6 +513,50 @@ function removeTitleFurniture(body,imageIndices) {
     for(const el of [node,...node.querySelectorAll('*')]) for(const property of Array.from(el.style||[]))
       if(/^(?:display|position|z-index|transform|aspect-ratio|overflow|grid|width|height|min-|max-|margin|padding|flex|align-self)/.test(property))el.style.removeProperty(property);
   };
+  // Some compact heading templates rely on an outlined title and overlapping
+  // side artwork rather than a dark solid backdrop. Identify the entire row
+  // before the original transforms and shadows are stripped.
+  for(const row of [...body.querySelectorAll('section,div,header')]){
+    if(!['flex','inline-flex'].includes(row.style.display)||row.style.justifyContent!=='center'||row.style.flexDirection==='column'||
+      row.closest('figure,figcaption,table,pre,code,blockquote')||row.querySelector(protectedMedia+',a,hr,ul,ol,li,'+[...UNSUPPORTED_MEDIA].join(','))||
+      [row,...row.querySelectorAll('*')].some(node=>['role','aria-label','aria-labelledby','aria-describedby','title','data-caption'].some(name=>node.hasAttribute(name))))continue;
+    if(firstCaptionCandidate(nextCaptionNode(row,body)))continue;
+    const children=[...row.children],labels=children.filter(textOnly);
+    if(labels.length!==1||normalizedText(row.textContent)!==normalizedText(labels[0].textContent))continue;
+    const label=labels[0],plan=outlinedTitlePlan(label,row);
+    if(!plan)continue;
+    const edges=children.filter(child=>child!==label);
+    const overlap=(node,side)=>parseFloat(node.style[side])<0;
+    const skin=node=>node.style.display==='inline-block'&&['','auto','fit-content','max-content'].includes(node.style.width)&&
+      node.style.backgroundRepeat==='no-repeat'&&node.style.backgroundSize==='100% 100%'&&
+      (node.hasAttribute('data-lazy-bgimg')||hasBackgroundImage(node.style))&&parseFloat(node.style.paddingLeft)>0;
+    const labelSize=Math.max(...plan.runs.map(run=>captionTextStyle(run).size));
+    const iconFrame=children.length===3&&children[1]===label&&cssColor(label.style.backgroundColor)?.[3]>0&&
+      (overlap(label,'marginLeft')||overlap(label,'marginRight'))&&edges.every(edge=>{
+        const picture=edge.querySelector('img'),width=parseFloat(edge.style.width);
+        return !normalizedText(edge.textContent)&&edge.querySelectorAll('img').length===1&&!contentImage(picture)&&
+          /^[\d.]+px$/.test(edge.style.width)&&width>0&&width<=4*labelSize&&edge.style.width===edges[0].style.width&&
+          [...edge.querySelectorAll('[style]')].some(node=>node.style.lineHeight==='0'||node.style.lineHeight==='0px')&&
+          [edge,...edge.querySelectorAll('*')].every(node=>!node.hasAttribute('data-lazy-bgimg')&&!hasBackgroundImage(node.style));
+      })&&edges.some(edge=>[edge,...edge.querySelectorAll('[style]')].some(node=>/rotate(?:[XYZ])?\(|scaleX\(-1\)/i.test(node.style.transform)));
+    const overlappingSkins=children.length===2&&edges.length===1&&
+      !edges[0].querySelector('img')&&!normalizedText(edges[0].textContent)&&skin(edges[0])&&skin(label)&&
+      overlap(label,children[0]===label?'marginRight':'marginLeft')&&
+      [...edges[0].querySelectorAll('*')].every(node=>!node.hasAttribute('data-lazy-bgimg')&&!hasBackgroundImage(node.style));
+    if(!iconFrame&&!overlappingSkins)continue;
+    for(const edge of edges){
+      for(const image of edge.querySelectorAll('img'))discard(image,'outlined-title-frame');
+      edge.remove();
+    }
+    if(overlappingSkins)outlinedBackgrounds+=2;
+    clearDecorativeBackground(label);
+    label.style.removeProperty('background-color');
+    for(const run of plan.runs)run.parentElement.style.color=plan.color;
+    for(const node of [label,...label.querySelectorAll('*')])node.style.removeProperty('text-shadow');
+    flow(row);
+    if(!row.style.textAlign)row.style.textAlign='center';
+    outlinedHeadings++;
+  }
   for(const grid of [...body.querySelectorAll('section,div,header')]) {
     if(!['grid','inline-grid'].includes(grid.style.display)||containsTemplateMedia(grid,protectedMedia))continue;
     const children=[...grid.children],images=[...grid.querySelectorAll('img')],texts=children.filter(textOnly);
@@ -534,7 +638,7 @@ function removeTitleFurniture(body,imageIndices) {
     for(const image of images)discard(image,'mirrored-inline-title-frame');
     for(const edge of edges)edge.remove();
   }
-  return removed;
+  return {removed,outlinedHeadings,outlinedBackgrounds};
 }
 
 function markCompositeLayouts(body) {
@@ -1083,8 +1187,12 @@ export function cleanArticle(html, options = {}) {
   stats.removedDecorativeBackgrounds+=gradients.decorative;
   stats.adaptedGradientMarkers=gradients.markers;
   stats.flattenedCharacterHeadings=flattenCharacterCardHeadings(body);
-  const removedDecorativeImages=[...removeDeclaredDecorativeImages(body,imageIndices),...removeTitleFurniture(body,imageIndices)];
+  const explicitlyDecorative=removeDeclaredDecorativeImages(body,imageIndices);
+  const titles=removeTitleFurniture(body,imageIndices);
+  const removedDecorativeImages=[...explicitlyDecorative,...titles.removed];
   stats.removedDecorativeImages=removedDecorativeImages.length;
+  stats.adaptedOutlinedHeadings=titles.outlinedHeadings;
+  stats.removedDecorativeBackgrounds+=titles.outlinedBackgrounds;
   // Inspect empty decorations while ancestors still have their original CSS
   // transforms; the sanitization loop strips those layout-only properties.
   for(const element of body.querySelectorAll('[data-lazy-bgimg],[style]')) {
@@ -1098,6 +1206,7 @@ export function cleanArticle(html, options = {}) {
   stats.removedFormulaCardDecorations=cardDecorations.formulas;
   stats.compositeLayouts=markCompositeLayouts(body);
   if(stats.removedDecorativeImages) warnings.push(`已略去 ${stats.removedDecorativeImages} 张装饰图片，保留标题和正文配图。`);
+  if(stats.adaptedOutlinedHeadings) warnings.push(`已将 ${stats.adaptedOutlinedHeadings} 处描边标题适配为清晰可编辑的加粗文字。`);
   if(stats.flattenedCharacterHeadings) warnings.push('已将横排单字卡片整理为一行文字，保留文字与拼音。');
   if(stats.removedAnswerPanelBackgrounds) warnings.push(`已略去 ${stats.removedAnswerPanelBackgrounds} 处正文卡片的装饰底色和边框，保留正文、公式和文字高亮。`);
   if(stats.removedFormulaCardDecorations) warnings.push('已略去公式卡片的装饰底色和边框，保留公式文字、颜色和上下标。');

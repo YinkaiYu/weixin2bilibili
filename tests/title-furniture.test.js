@@ -9,6 +9,49 @@ globalThis.DOMParser=new JSDOM('').window.DOMParser;
 const parse=html=>new DOMParser().parseFromString(html,'text/html');
 const picture=(id,extra='')=>`<img src="https://mmbiz.qpic.cn/${id}.png" alt="图片" ${extra}>`;
 
+function outlinedFrame({title,color,size,width,skins=false}){
+  const shadow=[[-1,-1],[-1,1],[1,-1],[1,1]].map(([x,y])=>`${color} ${x}px ${y}px 0px`).join(',');
+  const text=`<div style="color:white;font-size:${size}px;text-shadow:${shadow}"><p><strong>${title}</strong></p></div>`;
+  if(skins){
+    const skin='display:inline-block;width:auto;padding:12px 18px;background-size:100% 100%;background-repeat:no-repeat';
+    return `<section style="display:flex;justify-content:center"><section style="${skin}" data-lazy-bgimg="https://mmbiz.qpic.cn/accent-${width}.png"><br></section><section style="${skin};margin-left:-10px" data-lazy-bgimg="https://mmbiz.qpic.cn/title-${width}.png">${text}</section></section>`;
+  }
+  const edge=(side,transform='')=>`<section style="width:${width}px"><div style="line-height:0;${transform}">${picture(side+'-'+width,'data-type="gif"')}</div></section>`;
+  return `<section style="display:flex;justify-content:center">${edge('left')}<section style="display:inline-block;background:#f7eee2;margin:0 -6px">${text}</section>${edge('right','transform:rotateZ(27deg)')}</section>`;
+}
+
+test('outlined compact heading furniture becomes readable native text across palettes and layouts',()=>{
+  for(const [title,color,size,width] of [['材料实验','#854321',24,46],['Another discovery','#cba079',18,34]]){
+    for(const skins of [true,false]){
+      const row=outlinedFrame({title,color,size,width,skins});
+      const source=`<p>前文</p>${row}<p>后续说明</p>${picture('independent')}`;
+      const result=cleanArticle(source),doc=parse(result.html);
+      assert.equal(result.stats.adaptedOutlinedHeadings,1);
+      assert.equal(result.stats.images,1);
+      assert.equal(result.stats.removedDecorativeImages,skins?0:2);
+      assert.equal(result.stats.removedDecorativeBackgrounds,skins?2:0);
+      assert.equal(doc.body.textContent,'前文'+title+'后续说明');
+      assert.deepEqual(result.blockingIssues,[]);
+      assert.equal(findRasterTargets(doc).length,0);
+      assert.equal(cleanArticle(result.html).html,result.html);
+      // A readable, author-derived ink must survive the native conversion.
+      const heading=doc.querySelector('strong');
+      const native=toOpus(heading.outerHTML,{document:doc});
+      const word=native.content.paragraphs.flatMap(p=>p.text?.nodes||[]).find(node=>node.word?.words===title)?.word;
+      assert.ok(word.style.bold);
+      const channels=word.color.slice(1).match(/../g).map(hex=>parseInt(hex,16)/255);
+      const luminance=channels.map(value=>value<=.04045?value/12.92:((value+.055)/1.055)**2.4).reduce((sum,value,index)=>sum+value*[.2126,.7152,.0722][index],0);
+      assert.ok(1.05/(luminance+.05)>=4.5,'adapted ink is readable against white');
+      assert.ok(channels[0]>channels[2],'outline hue retained');
+      for(const variant of [row.replace('justify-content:center','justify-content:start'),row+'<p style="font-size:12px;color:gray">测量结果图</p>',row.replace(/text-shadow:[^"]+/, 'text-shadow:1px 1px 2px black')]){
+        assert.equal(cleanArticle(variant).stats.adaptedOutlinedHeadings,0);
+      }
+      const meaningful=skins?row.replace('data-lazy-bgimg','aria-label="测量图" data-lazy-bgimg'):row.replace('alt="图片"','alt="数据曲线"');
+      assert.equal(cleanArticle(meaningful).stats.adaptedOutlinedHeadings,0);
+    }
+  }
+});
+
 test('offset background icons next to centered headings are removed while unknown artwork remains',()=>{
   for(const [title,size,color] of [['相变实验',26,'#314159'],['New findings',42,'#ab4321']]){
     const icon=`<section style="width:${size}px;height:${size}px;display:inline-block;background-size:contain;background-repeat:no-repeat" data-lazy-bgimg="https://mmbiz.qpic.cn/icon-${size}.png"></section>`;

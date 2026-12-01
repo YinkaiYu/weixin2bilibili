@@ -1,6 +1,7 @@
 import {cleanArticle} from '/lib/article.js';
 import {prepareForNative} from '/lib/raster.js';
 import {toOpus} from '/lib/opus.js';
+import {inspectBlob,migrateImages} from '/lib/media.js';
 
 const assert=(condition,message)=>{if(!condition)throw new Error(message);};
 const parse=html=>new DOMParser().parseFromString(html,'text/html');
@@ -81,6 +82,14 @@ document.querySelector('#run').onclick=async()=>{
     const inlineWords=toOpus(inlinePrepared.html,{document}).content.paragraphs.flatMap(p=>p.text?.nodes.map(n=>n.word?.words)||[]);
     assert(JSON.stringify(inlineWords)===JSON.stringify(['前文','新的小节','后文']),'标题与前后段落保持原生顺序');
     results.push('通过：混排标题边饰清理，保留前后段落');
+    const outlinedInk='rgb(203, 160, 121)';
+    const shadows=[[-1,-1],[-1,1],[1,-1],[1,1]].map(([x,y])=>`${outlinedInk} ${x}px ${y}px 0px`).join(',');
+    const titleSkin='display:inline-block;width:auto;padding:10px 15px;background-size:100% 100%;background-repeat:no-repeat';
+    const outlined=cleanArticle(`<section style="display:flex;justify-content:center"><section style="${titleSkin}" data-lazy-bgimg="${blue}"><br></section><section style="${titleSkin};margin-left:-8px" data-lazy-bgimg="${red}"><p style="color:white;text-shadow:${shadows}"><strong>新的研究标题</strong></p></section></section><p>正文</p>`);
+    const outlinedPrepared=await prepareForNative(outlined.html);
+    assert(outlined.stats.adaptedOutlinedHeadings===1&&outlinedPrepared.rasterized===0&&!outlinedPrepared.blockingIssues.length,'描边标题应保留原生文字');
+    assert(toOpus(outlinedPrepared.html,{document}).content.paragraphs.some(p=>p.text?.nodes.some(n=>n.word?.words==='新的研究标题'&&n.word.style.bold)),'描边标题应有可编辑原生节点');
+    results.push('通过：描边标题与重叠贴图按原生文字适配');
     const overlay=`<section style="display:grid;grid-template-columns:100%;grid-template-rows:100%;width:240px;height:120px"><div style="grid-column-start:1;grid-row-start:1"><img src="${blue}" style="display:block;width:240px;height:120px"></div><div style="grid-column-start:1;grid-row-start:1;width:60px;height:60px;margin:20px 0 0 30px"><img src="${red}" style="display:block;width:60px;height:60px"></div><div style="grid-column-start:1;grid-row-start:1;align-self:end;color:white;font-weight:bold">保留全部叠层内容</div></section>`;
     const cleaned=cleanArticle(overlay);
     assert(parse(cleaned.html).images.length===2,'未经确认的图片必须保留');
@@ -108,6 +117,35 @@ document.querySelector('#run').onclick=async()=>{
     assert(fallback.html.includes('独立正文'),'其他正文必须保持文字');
     const fallbackPreview=document.createElement('div');fallbackPreview.className='example';fallbackPreview.innerHTML=fallback.html;examples.append(fallbackPreview);
     results.push('通过：行内重点完整底色保留，其他正文保持可编辑');
+    // Simulate a real size rejection using the actual locally rendered PNG.
+    // The original bytes and both pixel placement and upload metadata matter.
+    const screenshot=parse(fallback.html).images[0].src;
+    const original=await inspectBlob(await (await fetch(screenshot)).blob());
+    assert(fallback.generatedImages.has(screenshot),'only locally rendered PNGs carry trusted provenance');
+    const attempts=[];
+    const migrated=await migrateImages(cleanArticle(fallback.html).html,{
+      generatedImages:fallback.generatedImages,client:{uploadImage:async blob=>{
+        const info=await inspectBlob(blob);attempts.push(info);
+        if(attempts.length===1)throw Object.assign(new Error('模拟 B站尺寸错误'),{code:4125014});
+        return {url:'https://i0.hdslb.com/bfs/mock/padded.png',width:info.width,height:info.height,size:info.size/1024};
+      }}
+    });
+    assert(attempts.length===2&&attempts[0].hash===original.hash,'first upload uses original screenshot bytes');
+    const padded=attempts[1];
+    assert(padded.width===original.width&&padded.height>original.height&&migrated.warnings.length===1,'retry adds only short-edge transparent padding and reports it');
+    async function canvasPixels(info){
+      const bitmap=await createImageBitmap(info.blob);
+      const canvas=document.createElement('canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;
+      const ctx=canvas.getContext('2d');ctx.drawImage(bitmap,0,0);bitmap.close();return ctx;
+    }
+    const before=await canvasPixels(original),after=await canvasPixels(padded);
+    const offsetY=Math.floor((padded.height-original.height)/2);
+    const originalPixels=before.getImageData(0,0,original.width,original.height).data;
+    const paddedPixels=after.getImageData(0,offsetY,original.width,original.height).data;
+    assert(originalPixels.every((byte,index)=>byte===paddedPixels[index]),'retry must preserve the full original pixel area');
+    assert(after.getImageData(0,0,1,1).data[3]===0,'new border is transparent');
+    assert(migrated.images.get('https://i0.hdslb.com/bfs/mock/padded.png').height===padded.height,'use actual uploaded dimensions');
+    results.push('通过：尺寸拒绝后透明补边重试，核对原像素、缓存和上传元数据');
     const marker=cleanArticle('<p><span style="background:linear-gradient(transparent 60%,var(--accent,#f4d58b) 40%)">未见过的高亮文字</span></p>');
     assert(marker.stats.adaptedGradientMarkers===1,'渐变变量fallback应解析为高亮色');
     const markerNative=toOpus(marker.html,{document});

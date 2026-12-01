@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
-import {allowedImageUrl,biliImageUrl,sniffImage,inspectBlob,downloadImage,verifyAnimation,migrateImages} from '../extension/lib/media.js';
+import {crc32,deflateSync} from 'node:zlib';
+import {allowedImageUrl,biliImageUrl,sniffImage,inspectBlob,downloadImage,verifyAnimation,migrateImages,rasterPaddingSizes} from '../extension/lib/media.js';
 
 globalThis.DOMParser=new JSDOM('').window.DOMParser;
 const gif=Uint8Array.from(Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==','base64'));
@@ -14,6 +15,86 @@ function animatedGif(delay=2){
 }
 const blob=bytes=>new Blob([bytes],{type:'image/gif'});
 const asset=()=>({url:biliUrl,width:1,height:1,size:.1});
+
+function solidPng(width,height){
+  const chunk=(type,data)=>{
+    const name=Buffer.from(type),size=Buffer.alloc(4),check=Buffer.alloc(4);
+    size.writeUInt32BE(data.length);check.writeUInt32BE(crc32(Buffer.concat([name,data])));
+    return Buffer.concat([size,name,data,check]);
+  };
+  const header=Buffer.alloc(13);header.writeUInt32BE(width,0);header.writeUInt32BE(height,4);header[8]=8;header[9]=2;
+  return Buffer.concat([png.slice(0,8),chunk('IHDR',header),chunk('IDAT',deflateSync(Buffer.alloc((width*3+1)*height))),chunk('IEND',Buffer.alloc(0))]);
+}
+
+test('bounded padding geometry works across rejected dimensions without shrinking',()=>{
+  for(const height of [80,94,112,180])assert.deepEqual(rasterPaddingSizes(1360,height),[{width:1360,height:340},{width:1360,height:1360}]);
+  assert.deepEqual(rasterPaddingSizes(72,1200),[{width:300,height:1200},{width:1200,height:1200}]);
+  assert.deepEqual(rasterPaddingSizes(800,800),[]);
+  assert.deepEqual(rasterPaddingSizes(1360,8192),[],'respect pixel limit even after a rejection');
+});
+
+test('retries only freshly generated PNGs on a size rejection, caches actual uploaded metadata and warns',async()=>{
+  const source=solidPng(1360,112),src='data:image/png;base64,'+source.toString('base64');
+  const cache={},attempts=[],progress=[];
+  const uploads=async file=>{
+    const info=await inspectBlob(file);attempts.push([info.width,info.height,info.hash]);
+    if(info.height<512)throw Object.assign(new Error('请上传合适尺寸的图片'),{code:4125014});
+    return {url:'https://i0.hdslb.com/bfs/new_dyn/generated.png',width:info.width,height:info.height,size:file.size/1024};
+  };
+  const opts={cache,cacheKey:'test',generatedImages:new Set([src]),fetchImpl:async()=>new Response(source),client:{uploadImage:uploads},
+    padGeneratedImageImpl:async(original,size)=>{assert.equal(original.width,1360);assert.equal(original.height,112);return inspectBlob(new Blob([solidPng(size.width,size.height)],{type:'image/png'}));},onProgress:p=>progress.push(p)};
+  const result=await migrateImages(`<img src="${src}"><img src="${src}">`,opts);
+  assert.deepEqual(attempts.map(a=>a.slice(0,2)),[[1360,112],[1360,340],[1360,1360]]);
+  assert.equal(new Set(attempts.map(a=>a[2])).size,3,'each changed PNG uses its actual bytes and hash');
+  const values=[...result.images.values()];
+  assert.equal(values.length,1);assert.equal(values[0].height,1360);assert.equal(values[0].width,1360);
+  assert.deepEqual(values[0].padding,{width:1360,height:1360});
+  assert.equal(result.warnings.length,1);
+  assert.equal(progress.filter(p=>p.state==='retrying').length,2);
+  const reused=await migrateImages(`<img src="${src}">`,{...opts,client:{uploadImage:async()=>assert.fail('reuse padded cache')}});
+  assert.equal(reused.warnings.length,1);
+  // A source article can independently contain the same PNG bytes. Its upload
+  // must not use a cache entry whose dimensions were changed.
+  let originalUpload;
+  const originalResult=await migrateImages(`<img src="${src}" data-sync-rasterized="fake">`,{...opts,generatedImages:new Set(),client:{uploadImage:async blob=>{
+    originalUpload=await inspectBlob(blob);
+    return {url:'https://i0.hdslb.com/bfs/new_dyn/original.png',width:originalUpload.width,height:originalUpload.height,size:blob.size/1024};
+  }}});
+  assert.equal(originalUpload.height,112);assert.equal(originalResult.warnings.length,0);
+});
+
+test('never pads original images, covers, animations or non-size upload failures',async()=>{
+  const source=solidPng(480,42),src='data:image/png;base64,'+source.toString('base64');
+  for(const options of [
+    {bytes:source,generatedImages:new Set(),code:4125014},
+    {bytes:source,generatedImages:new Set([src]),coverUrl:src,code:4125014},
+    {bytes:source,generatedImages:new Set([src]),code:-400},
+    {bytes:animatedGif(),generatedImages:new Set([src]),code:4125014}
+  ]){
+    let uploads=0;
+    await assert.rejects(migrateImages(`<img src="${src}" data-sync-rasterized="fake">`,{
+      ...options,fetchImpl:async()=>new Response(options.bytes),client:{uploadImage:async()=>{uploads++;throw Object.assign(new Error('rejected'),{code:options.code});}},
+      padGeneratedImageImpl:async()=>assert.fail('must not pad')
+    }),/rejected/);
+    assert.equal(uploads,1);
+  }
+});
+
+test('reports the last attempted padding size if all bounded retries are rejected',async()=>{
+  const source=solidPng(500,50),src='data:image/png;base64,'+source.toString('base64');
+  let uploads=0;
+  await assert.rejects(migrateImages(`<img src="${src}">`,{generatedImages:new Set([src]),fetchImpl:async()=>new Response(source),
+    client:{uploadImage:async()=>{uploads++;throw Object.assign(new Error('尺寸拒绝'),{code:4125014});}},
+    padGeneratedImageImpl:async(original,size)=>inspectBlob(new Blob([solidPng(size.width,size.height)],{type:'image/png'}))
+  }),error=>{
+    assert.equal(error.imageDiagnostic.code,4125014);
+    assert.equal(error.imageDiagnostic.width,500);
+    assert.deepEqual(error.imageDiagnostic.attemptedSize,{width:512,height:512});
+    assert.match(error.message,/已尝试补边至 512×512/);
+    return true;
+  });
+  assert.equal(uploads,3);
+});
 
 test('only allows known image hosts, data bitmap images, and the exact WeChat emoji host',()=>{
   for(const url of ['https://mmbiz.qpic.cn/a/0?wx_fmt=gif','http://mmbiz.qpic.cn/a','https://res.wx.qq.com/mpres/emoji.png','data:image/gif;base64,R0lGODlh','https://i0.hdslb.com/bfs/new_dyn/a.png'])assert.equal(allowedImageUrl(url),true,url);
